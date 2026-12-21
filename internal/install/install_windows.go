@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -85,21 +86,36 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 		return err
 	}
 	defer m.Disconnect()
-	if s, err := m.OpenService(ServiceName); err == nil {
-		s.Delete()
-		s.Close()
-		time.Sleep(time.Second)
-	}
-	s, err := m.CreateService(ServiceName, exe, mgr.Config{
+	// Reuse an existing service rather than deleting and recreating it:
+	// a deleted service lingers "marked for deletion" while anything (the
+	// Services window, Task Manager) holds it open, and creating it again
+	// would fail and leave no service at all.
+	cfg := mgr.Config{
 		DisplayName: "Selfnet Resolver",
 		Description: "Resolves .selfnet domains through Selfnet; all other DNS is untouched.",
 		StartType:   mgr.StartAutomatic,
-	}, "run", "-listen", "127.0.0.1:53")
-	if err != nil {
-		return fmt.Errorf("create service: %w", err)
+	}
+	args := []string{"run", "-listen", "127.0.0.1:53"}
+	s, err := m.OpenService(ServiceName)
+	if err == nil {
+		cur, err := s.Config()
+		if err == nil {
+			cur.DisplayName, cur.Description, cur.StartType = cfg.DisplayName, cfg.Description, cfg.StartType
+			cur.BinaryPathName = syscall.EscapeArg(exe) + " " + strings.Join(args, " ")
+			err = s.UpdateConfig(cur)
+		}
+		if err != nil {
+			s.Close()
+			return fmt.Errorf("update service: %w", err)
+		}
+	} else {
+		s, err = m.CreateService(ServiceName, exe, cfg, args...)
+		if err != nil {
+			return fmt.Errorf("create service: %w", err)
+		}
 	}
 	_ = s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: 5 * time.Second}}, 60)
-	if err := s.Start(); err != nil {
+	if err := s.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
 		s.Close()
 		return fmt.Errorf("start service: %w", err)
 	}
