@@ -8,7 +8,7 @@ REL=$PWD/release/$V
 W=$(mktemp -d) && chmod 755 "$W"
 cp packaging/arch/* "$W/"
 cp "$REL"/selfnet-resolver-linux-amd64 "$REL"/selfnet-resolver-linux-arm64 "$REL"/selfnet-root.crt "$W/"
-docker run --rm -v "$W:/build" -e SELFNET_PKGVER="$(echo "${V#v}" | tr - _)" archlinux:latest bash -c '
+docker run --rm -v "$W:/build" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SELFNET_PKGVER="$(echo "${V#v}" | tr - _)" archlinux:latest bash -c '
   set -e
   pacman -Sy --noconfirm --needed base-devel >/dev/null
   useradd -m b && chown -R b /build
@@ -20,7 +20,7 @@ docker run --rm -v "$W:/build" -e SELFNET_PKGVER="$(echo "${V#v}" | tr - _)" arc
   /usr/bin/selfnet-resolver run -h 2>&1 | grep -q forward-ip
   trust list | grep -q "Selfnet Root CA"
   echo "smoke test passed"
-  chmod -R a+rwX /build
+  chown -R "$HOST_UID:$HOST_GID" /build
 '
 cp "$W"/*.pkg.tar.zst "$REL/"
 rm -rf "$W"
