@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 V=${1:?usage: scripts/arch-package.sh vX.Y.Z}
 REL=$PWD/release/$V
-W=$(mktemp -d)
+W=$(mktemp -d) && chmod 755 "$W"
 cp packaging/arch/* "$W/"
 cp "$REL"/selfnet-resolver-linux-amd64 "$REL"/selfnet-resolver-linux-arm64 "$REL"/selfnet-root.crt "$W/"
 docker run --rm -v "$W:/build" -e SELFNET_PKGVER="$(echo "${V#v}" | tr - _)" archlinux:latest bash -c '
@@ -20,6 +20,7 @@ docker run --rm -v "$W:/build" -e SELFNET_PKGVER="$(echo "${V#v}" | tr - _)" arc
   /usr/bin/selfnet-resolver run -h 2>&1 | grep -q forward-ip
   trust list | grep -q "Selfnet Root CA"
   echo "smoke test passed"
+  chmod -R a+rwX /build
 '
 cp "$W"/*.pkg.tar.zst "$REL/"
 rm -rf "$W"
