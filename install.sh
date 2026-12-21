@@ -97,20 +97,20 @@ asset="selfnet-resolver-linux-$arch"
 say "Downloading Selfnet for linux-$arch..."
 download "$base/$asset" "$tmpdir/selfnet" || die "could not download $base/$asset"
 
-if download "$base/SHA256SUMS" "$tmpdir/SHA256SUMS" 2>/dev/null; then
-    expected=$(awk -v f="$asset" '$2 == f || $2 == "*"f {print tolower($1); exit}' "$tmpdir/SHA256SUMS")
-    if [ -z "$expected" ]; then
-        die "SHA256SUMS does not list $asset"
-    elif command -v sha256sum >/dev/null 2>&1; then
-        actual=$(sha256sum "$tmpdir/selfnet" | awk '{print $1}')
-        [ "$expected" = "$actual" ] || die "checksum mismatch for the download (expected $expected, got $actual)"
-        say "Checksum verified."
-    else
-        warn "no sha256sum found; skipping checksum verification"
-    fi
+# Never run an unverified download: every release ships SHA256SUMS.
+download "$base/SHA256SUMS" "$tmpdir/SHA256SUMS" 2>/dev/null ||
+    die "could not download $base/SHA256SUMS to verify the program; nothing was installed"
+expected=$(awk -v f="$asset" '$2 == f || $2 == "*"f {print tolower($1); exit}' "$tmpdir/SHA256SUMS")
+[ -n "$expected" ] || die "SHA256SUMS does not list $asset"
+if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$tmpdir/selfnet" | awk '{print $1}')
+elif command -v shasum >/dev/null 2>&1; then
+    actual=$(shasum -a 256 "$tmpdir/selfnet" | awk '{print $1}')
 else
-    warn "this release publishes no SHA256SUMS; skipping verification"
+    die "need sha256sum or shasum to verify the download"
 fi
+[ "$expected" = "$actual" ] || die "checksum mismatch for the download (expected $expected, got $actual)"
+say "Checksum verified."
 
 chmod +x "$tmpdir/selfnet"
 say ""
