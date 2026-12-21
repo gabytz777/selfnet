@@ -36,10 +36,20 @@ func TestAdminWeb(t *testing.T) {
 	}
 
 	// Not allowed until admins.txt lists it.
-	if code, _ := adminCall(t, hs.URL, signed("approve", "mysite.lige", "")); code != 403 {
-		t.Fatalf("unlisted key: got %d, want 403", code)
+	if code, _ := adminCall(t, hs.URL, signed("approve", "mysite.lige", "")); code != 404 {
+		t.Fatalf("unlisted key: got %d, want 404", code)
 	}
 	pub := signed("list", "", "").PubKey
+	// The page itself answers 404 to everyone.
+	pr, _ := http.NewRequest("GET", hs.URL+"/", nil)
+	pr.Host = "admin.registry.selfnet"
+	if resp, err := http.DefaultClient.Do(pr); err != nil || resp.StatusCode != 404 {
+		t.Fatalf("admin page: %v %v", resp, err)
+	}
+	seed, err := s.Store.NewAdmin("link")
+	if err != nil || len(seed) != 64 {
+		t.Fatalf("NewAdmin: %q %v", seed, err)
+	}
 	if err := s.Store.AddAdmin(pub, "laptop"); err != nil {
 		t.Fatal(err)
 	}
@@ -52,8 +62,8 @@ func TestAdminWeb(t *testing.T) {
 	// A tampered note breaks the signature.
 	req := signed("reject", "mysite.lige", "spam")
 	req.Note = "something else"
-	if code, _ := adminCall(t, hs.URL, req); code != 401 {
-		t.Fatalf("tampered: got %d, want 401", code)
+	if code, _ := adminCall(t, hs.URL, req); code != 404 {
+		t.Fatalf("tampered: got %d, want 404", code)
 	}
 
 	req = signed("approve", "mysite.lige", "")
@@ -64,15 +74,15 @@ func TestAdminWeb(t *testing.T) {
 		t.Fatalf("status %s, want active", d.Status)
 	}
 	// The same signed request can't be sent twice.
-	if code, _ := adminCall(t, hs.URL, req); code != 401 {
-		t.Fatalf("replay: got %d, want 401", code)
+	if code, _ := adminCall(t, hs.URL, req); code != 404 {
+		t.Fatalf("replay: got %d, want 404", code)
 	}
 
 	if err := s.Store.RemoveAdmin(pub[:10]); err != nil {
 		t.Fatal(err)
 	}
-	if code, _ := adminCall(t, hs.URL, signed("suspend", "mysite.lige", "")); code != 403 {
-		t.Fatalf("removed key: got %d, want 403", code)
+	if code, _ := adminCall(t, hs.URL, signed("suspend", "mysite.lige", "")); code != 404 {
+		t.Fatalf("removed key: got %d, want 404", code)
 	}
 }
 

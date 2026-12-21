@@ -4,7 +4,7 @@
 //	selfnet-registry pending               # requests waiting for you
 //	selfnet-registry approve mysite.lige     # or: reject NAME "reason"
 //	selfnet-registry list | suspend | restore | delete | log
-//	selfnet-registry admin-add KEY "label"  # allow a key on admin.registry.selfnet
+//	selfnet-registry admin-new "my laptop"  # sign-in link for admin.registry.selfnet
 //
 // Admin commands work on the local files directly, so only someone logged
 // in on the registry machine can approve anything.
@@ -112,6 +112,16 @@ func main() {
 		publish()
 		past := map[string]string{"approve": "approved", "reject": "rejected", "suspend": "suspended", "restore": "restored", "delete": "deleted", "static": "set to static files only"}
 		fmt.Printf("%s: %s\n", arg(0), past[cmd])
+	case "admin-new":
+		seed, err := st.NewAdmin(strings.Join(fs.Args(), " "))
+		check(err)
+		fmt.Println("New admin key made and allowed. Open this link in your browser to sign in:")
+		fmt.Println()
+		fmt.Println("  https://admin.registry.selfnet/#key=" + seed)
+		fmt.Println()
+		fmt.Println("Treat the link like a password: anyone who opens it is an admin.")
+		fmt.Println("The page saves the key in that browser and removes it from the address bar.")
+		fmt.Println("Lost it? Run admin-remove on this key and make a new one.")
 	case "admin-add":
 		check(st.AddAdmin(arg(0), strings.Join(fs.Args()[1:], " ")))
 		fmt.Println("Admin key allowed. Reload admin.registry.selfnet.")
@@ -131,7 +141,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: selfnet-registry serve | pending | list | approve NAME | reject NAME [reason] | suspend NAME [reason] | restore NAME | static NAME [reason] | delete NAME | log | admin-add KEY [label] | admin-remove KEY | admins")
+	fmt.Fprintln(os.Stderr, "usage: selfnet-registry serve | pending | list | approve NAME | reject NAME [reason] | suspend NAME [reason] | restore NAME | static NAME [reason] | delete NAME | log | admin-new [label] | admin-add KEY [label] | admin-remove KEY | admins")
 	os.Exit(2)
 }
 

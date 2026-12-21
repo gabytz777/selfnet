@@ -1,26 +1,18 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<title>Selfnet Admin</title><link rel="stylesheet" href="/style.css?v=3"></head><body><main>
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1"></head><body>
+<pre id="nf">404 page not found
+</pre>
+<main id="app" hidden>
 <h1>Selfnet Admin</h1>
 <p class="lead">Approve and manage names and endings. Public view: <a href="https://registry.selfnet">registry.selfnet</a></p>
 
-<section id="nokey" class="card" hidden>
-  <h2>Admin key</h2>
-  <p>Admin actions are signed with an <b>admin key</b> kept in this browser. Create one here, then allow it from the registry machine. Nobody can approve anything with a key you haven't allowed.</p>
-  <button id="newkey">Create an admin key</button>
-  <label class="file">or use an existing <code>admin.key</code> <input type="file" id="loadkey"></label>
-</section>
-
-<section id="notyet" class="card" hidden>
-  <h2>Allow this key</h2>
-  <p>This browser's admin key isn't allowed yet. In a terminal, run:</p>
-  <pre id="addcmd"></pre>
-  <p><button id="copy" class="secondary">Copy</button> <button id="recheck">I ran it, check again</button></p>
-  <p class="hint">The key was also downloaded as <code>admin.key</code>. Keep it safe: anyone with it can approve and delete names. <a href="#" class="forget">Remove it from this browser</a></p>
+<section id="import" class="card" hidden>
+  <h2>Sign in with a key file</h2>
+  <label class="file">Choose your <code>admin.key</code> <input type="file" id="loadkey"></label>
 </section>
 
 <div id="panel" hidden>
-  <p class="muted">Signed in with admin key <code id="who"></code> · <a href="#" id="savekey">Download a backup</a> · <a href="#" class="forget">Sign out (remove the key from this browser)</a></p>
+  <p class="muted">Signed in as <code id="who"></code> · <a href="#" id="savekey">Download a backup key</a> · <a href="#" id="forget">Sign out of this browser</a></p>
   <section class="card">
     <h2>Waiting for you <span id="count" class="tag"></span></h2>
     <div id="waiting"></div>
@@ -32,5 +24,6 @@
   </section>
 </div>
 <p id="msg" role="status"></p>
-<script src="/admin.js?v=3"></script>
-</main></body></html>
+</main>
+<script src="/admin.js?v=5"></script>
+</body></html>

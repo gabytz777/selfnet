@@ -226,6 +226,7 @@ func adminPage(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.WriteHeader(http.StatusNotFound) // looks missing until a key signs in
 	w.Write(adminHTML)
 }
 

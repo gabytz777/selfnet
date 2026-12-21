@@ -33,6 +33,7 @@ async function admin(action, name = "", note = "") {
   const sig = b64(await crypto.subtle.sign("Ed25519", key.priv, enc.encode(m)));
   const r = await fetch("/v1/admin", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action, name, note, pubkey: key.pub, ts, sig }) });
+  if (r.status === 404) { const e = new Error("This admin key isn't allowed any more."); e.code = 404; throw e; }
   const j = await r.json();
   if (j.error) { const e = new Error(j.error); e.code = r.status; throw e; }
   return j;
@@ -97,54 +98,61 @@ function drawAll() {
   $("all").replaceChildren(el("tr", {}, ...["Name", "Status", "Expires", "Hosts / note", "Owner", ""].map((h) => el("th", { textContent: h }))), ...list.map(row));
 }
 
+// Until an allowed key signs in, the page stays a plain "404 page not
+// found", so visitors can't tell an admin page exists.
+function unlock() {
+  if (!document.querySelector("link[rel=stylesheet]")) {
+    document.head.append(el("link", { rel: "stylesheet", href: "/style.css?v=5" }));
+    document.title = "Selfnet Admin";
+  }
+  $("nf").hidden = true; $("app").hidden = false;
+}
+
 async function refresh() {
   try {
     const r = await admin("list");
-    $("nokey").hidden = true; $("notyet").hidden = true; $("panel").hidden = false;
+    unlock(); $("import").hidden = true; $("panel").hidden = false;
     $("who").textContent = r.admin || key.pub.slice(0, 12) + "…";
     $("count").textContent = r.waiting.length;
     $("waiting").replaceChildren(...(r.waiting.length ? r.waiting.map(waitingCard) : [el("p", { className: "muted", textContent: "Nothing waiting. 🎉" })]));
     all = r.all; drawAll();
   } catch (e) {
-    if (e.code === 403) {
-      $("panel").hidden = true; $("notyet").hidden = false;
-      $("addcmd").textContent = `selfnet-admin admin-add ${key.pub} "my laptop"`;
-    } else msg(e.message, true);
+    if (!$("panel").hidden) msg(e.message, true);
   }
 }
 
-function show() { $("nokey").hidden = !!key; if (key) refresh(); else { $("panel").hidden = true; $("notyet").hidden = true; } }
-async function setKey(k) { key = k; localStorage.setItem(STORE, k.seed); show(); }
 function download() {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([key.seed + "\n"], { type: "application/octet-stream" }));
   a.download = "admin.key"; a.click();
 }
 
-$("newkey").onclick = async () => {
-  try {
-    const kp = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign"]);
-    const der = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
-    await setKey(await fromSeed(hex(der.slice(16, 48))));
-    download();
-  } catch (e) { msg("This browser can't make keys (" + e.message + "). Use a recent browser.", true); }
-};
 $("loadkey").onchange = async (ev) => {
-  try { await setKey(await fromSeed(await ev.target.files[0].text())); } catch (e) { msg(e.message, true); }
+  try { key = await fromSeed(await ev.target.files[0].text()); localStorage.setItem(STORE, key.seed); refresh(); }
+  catch (e) { msg(e.message, true); }
 };
 $("savekey").onclick = (e) => { e.preventDefault(); download(); };
-$("copy").onclick = () => navigator.clipboard.writeText($("addcmd").textContent).then(() => msg("Copied."));
-$("recheck").onclick = () => refresh();
 $("filter").oninput = drawAll;
-document.querySelectorAll(".forget").forEach((a) => (a.onclick = (e) => {
+$("forget").onclick = (e) => {
   e.preventDefault();
-  if (!confirm("Remove the admin key from this browser? Keep admin.key if you want to sign in again.")) return;
-  localStorage.removeItem(STORE); key = null; show();
-}));
+  if (!confirm("Sign out? The key is removed from this browser; you'll need your admin.key file or a new link to sign in again.")) return;
+  localStorage.removeItem(STORE); location.replace("/");
+};
 
-(async () => {
+// A sign-in link carries the key after #, which browsers never send to
+// the server. Save it, then wipe it from the address bar and history.
+async function start() {
+  const h = location.hash;
+  if (h.startsWith("#key=")) {
+    history.replaceState(null, "", "/");
+    try { localStorage.setItem(STORE, (await fromSeed(h.slice(5))).seed); } catch {}
+  } else if (h === "#import") {
+    unlock(); $("import").hidden = false;
+  }
   const s = localStorage.getItem(STORE);
   if (s) { try { key = await fromSeed(s); } catch { localStorage.removeItem(STORE); } }
-  show();
-  setInterval(() => { if (key && !$("panel").hidden) refresh(); }, 30000);
-})();
+  if (key) refresh();
+}
+window.addEventListener("hashchange", start);
+start();
+setInterval(() => { if (key && !$("panel").hidden) refresh(); }, 30000);

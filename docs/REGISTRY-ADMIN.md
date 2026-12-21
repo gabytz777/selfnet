@@ -4,14 +4,16 @@ The registry runs on the relay host as the service `selfnet-registry` (setup: [O
 
 ## On the web: admin.registry.selfnet
 
-1. Open **https://admin.registry.selfnet** and click **Create an admin key**. The key stays in your browser and is also downloaded as `admin.key`; keep that file safe, since anyone holding it can approve and delete names.
-2. The page shows a command. Run it on the relay host (or through your `selfnet-admin` alias):
-   ```bash
-   ./selfnet-registry admin-add <the key it shows> "my laptop"
-   ```
-3. Click **I ran it, check again**. You now see everything waiting for you, with **Approve** and **Reject** (plus an optional reason the owner sees), and every name with its actions: suspend, restore, files only, delete.
+To anyone without an allowed admin key, https://admin.registry.selfnet is a plain "404 page not found", and so is its API.
 
-Every action is signed by the key in your browser, and the registry only accepts keys listed in `registry/admins.txt`, which only someone with a shell on the relay host can change. A stolen browser key can be cut off with `./selfnet-registry admin-remove <start of the key>`; `./selfnet-registry admins` lists them. Actions show up in the public log with the key's label.
+1. On the relay host (or through your `selfnet-admin` alias), make a key and get a sign-in link:
+   ```bash
+   ./selfnet-registry admin-new "my laptop"
+   ```
+2. Open the link it prints. The page saves the key in that browser, removes it from the address bar, and shows everything waiting for you, with **Approve** and **Reject** (plus an optional reason the owner sees), and every name with its actions: suspend, restore, files only, delete.
+3. Use **Download a backup key** to keep an `admin.key` file. To sign in with it on another browser, open https://admin.registry.selfnet/#import.
+
+Treat the link and the key file like passwords: anyone with them is an admin. Every action is signed by the key in your browser, and the registry only accepts keys listed in `registry/admins.txt`, which only someone with a shell on the relay host can change. Cut a key off with `./selfnet-registry admin-remove <start of the key>`; `./selfnet-registry admins` lists them. Actions show up in the public log with the key's label.
 
 ## In a terminal
 

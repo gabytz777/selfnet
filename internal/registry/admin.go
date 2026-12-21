@@ -3,6 +3,7 @@ package registry
 import (
 	"bufio"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -81,6 +82,19 @@ func (s *Store) Admins() map[string]string {
 		}
 	}
 	return out
+}
+
+// NewAdmin makes an admin key, allows it, and returns its seed (hex), for
+// a sign-in link. The seed isn't stored anywhere on the registry.
+func (s *Store) NewAdmin(label string) (string, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", err
+	}
+	if err := s.AddAdmin(base64.StdEncoding.EncodeToString(pub), label); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(priv.Seed()), nil
 }
 
 // AddAdmin lists pub (base64 ed25519) in admins.txt.
@@ -168,29 +182,24 @@ func kindOf(d Domain) string {
 }
 
 func (s *Server) admin(w http.ResponseWriter, hr *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
 	fail := func(code int, msg string) {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
 		json.NewEncoder(w).Encode(map[string]string{"error": msg})
 	}
+	// Anything not signed by an allowed key gets the same plain 404 as
+	// a missing page, so the admin API doesn't reveal that it exists.
 	var req AdminRequest
-	if err := json.NewDecoder(io.LimitReader(hr.Body, 16<<10)).Decode(&req); err != nil {
-		fail(400, "bad JSON")
-		return
-	}
-	if err := req.verify(); err != nil {
-		fail(401, err.Error())
+	if json.NewDecoder(io.LimitReader(hr.Body, 16<<10)).Decode(&req) != nil || req.verify() != nil {
+		http.NotFound(w, hr)
 		return
 	}
 	label, ok := s.Store.Admins()[req.PubKey]
-	if !ok {
-		fail(403, "not an admin key")
+	if !ok || !s.adminSeen.first(req.Sig) {
+		http.NotFound(w, hr)
 		return
 	}
-	if !s.adminSeen.first(req.Sig) {
-		fail(401, "request already used")
-		return
-	}
+	w.Header().Set("Content-Type", "application/json")
 	if req.Action == "list" {
 		conv := func(ds []Domain) []adminDomain {
 			out := []adminDomain{}
