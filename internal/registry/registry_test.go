@@ -150,3 +150,42 @@ func TestReplayRejected(t *testing.T) {
 		t.Fatal("old request verified")
 	}
 }
+
+func TestEndings(t *testing.T) {
+	dir := t.TempDir()
+	s := &Store{Cfg: Config{Dir: dir, Namespaces: []string{"lige", "selfnet"}, Reserved: DefaultReserved,
+		RelayIP: "192.0.2.1", MaxPending: 3, Term: time.Hour}}
+	for _, bad := range []string{"com", "org", "local", "onion", "lige", "x", "-ab", "a_b"} {
+		if err := s.Request(bad, "k1"); err == nil {
+			t.Errorf("ending %q accepted", bad)
+		}
+	}
+	if err := s.Request("mysite.brandnew", "k1"); err == nil {
+		t.Fatal("name under an unapproved ending accepted")
+	}
+	if err := s.Request("brandnew", "k1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Decide("brandnew", "approve", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Endings(); strings.Join(got, ",") != "brandnew,lige,selfnet" {
+		t.Fatalf("endings %v", got)
+	}
+	if err := s.Request("mysite.brandnew", "k2"); err != nil {
+		t.Fatal(err)
+	}
+	s.Decide("mysite.brandnew", "approve", "")
+	zones := filepath.Join(dir, "zones")
+	if err := s.Publish(zones, filepath.Join(dir, "tokens.json")); err != nil {
+		t.Fatal(err)
+	}
+	z, err := os.ReadFile(filepath.Join(zones, "brandnew.zone"))
+	if err != nil || !strings.Contains(string(z), "mysite IN A 192.0.2.1") {
+		t.Fatalf("zone: %v\n%s", err, z)
+	}
+	tok, _ := os.ReadFile(filepath.Join(dir, "tokens.json"))
+	if strings.Contains(string(tok), `""`) || !strings.Contains(string(tok), "mysite.brandnew") {
+		t.Fatalf("tokens: %s", tok)
+	}
+}

@@ -235,3 +235,14 @@ func TestLocalIPRewrite(t *testing.T) {
 		t.Fatal("non-selfnet answer rewritten")
 	}
 }
+
+func TestSetNamespacesDropsReal(t *testing.T) {
+	r := New([]string{"selfnet"}, nil, nil)
+	r.SetNamespaces([]string{"selfnet", "com", "Lige.", "org", "brandnew", "a.b", "lige"})
+	if got := strings.Join(r.Namespaces(), ","); got != "brandnew,lige,selfnet" {
+		t.Fatalf("got %s", got)
+	}
+	if r.NamespaceOf("google.com.") != "" || r.NamespaceOf("x.brandnew.") != "brandnew." {
+		t.Fatal("routing wrong")
+	}
+}

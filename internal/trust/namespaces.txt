@@ -1,5 +1,1 @@
-selfnet
-lige
-self
-sam
-ulige
+selfnet lige

@@ -12,3 +12,5 @@
 **Running your own network?** The `selfnet-relay`, `selfnet-root`, `selfnet-registry` and `selfnet-ca` files. See [OPERATORS.md](https://github.com/REPO/blob/main/docs/OPERATORS.md).
 
 Check downloads against `SHA256SUMS`.
+
+**Upgrading from v0.1.0?** This release has a new root certificate. Run the new installer once (Windows: `SelfnetSetup.exe`; Linux: `sudo ./selfnet-resolver-linux-amd64 install`). After that, new Selfnet endings work automatically with no further reinstalls.

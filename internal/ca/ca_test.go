@@ -2,6 +2,7 @@ package ca
 
 import (
 	"crypto/x509"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -89,5 +90,50 @@ func TestIntermediateChain(t *testing.T) {
 	forged, _ := forge(im, "google.com")
 	if _, err := forged.Verify(x509.VerifyOptions{DNSName: "google.com", Roots: roots, Intermediates: inter}); err == nil {
 		t.Fatal("forged cert from stolen intermediate accepted")
+	}
+}
+
+func TestOpenRoot(t *testing.T) {
+	excl := []string{"com", "org", "net"}
+	for i := 0; i < 120; i++ {
+		excl = append(excl, fmt.Sprintf("real%d", i))
+	}
+	root, err := NewOpenRoot(excl, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	iss, err := root.NewIntermediate(time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(root.Cert)
+	inter := x509.NewCertPool()
+	inter.AddCert(iss.Cert)
+	// New Selfnet endings work with no new root.
+	for _, n := range []string{"mysite.lige", "a.b.brandnew", "x.zz"} {
+		l, err := iss.Issue([]string{n}, time.Hour)
+		if err != nil {
+			t.Fatalf("%s: %v", n, err)
+		}
+		if _, err := l.Cert.Verify(x509.VerifyOptions{DNSName: n, Roots: pool, Intermediates: inter}); err != nil {
+			t.Fatalf("%s: %v", n, err)
+		}
+	}
+	// Real endings and bare endings are refused...
+	for _, n := range []string{"google.com", "x.org", "lige", "real7.x.real7"} {
+		if _, err := iss.Issue([]string{n}, time.Hour); err == nil {
+			t.Fatalf("issued %s", n)
+		}
+	}
+	// ...and a forged one (stolen key, checks skipped) is rejected by clients.
+	for _, a := range []*Authority{root, iss} {
+		f, err := forge(a, "google.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Verify(x509.VerifyOptions{DNSName: "google.com", Roots: pool, Intermediates: inter}); err == nil {
+			t.Fatal("forged google.com accepted")
+		}
 	}
 }

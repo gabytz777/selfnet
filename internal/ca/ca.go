@@ -1,8 +1,9 @@
 // Package ca implements the Selfnet certificate authority.
 //
-// The root certificate carries a critical X.509 Name Constraints extension
-// limiting it to Selfnet namespaces, so even a stolen Selfnet key cannot
-// mint a certificate that compliant clients accept for google.com.
+// The root certificate carries a critical X.509 Name Constraints extension.
+// An open root (NewOpenRoot) excludes every real internet ending, so even a
+// stolen Selfnet key cannot mint a certificate that compliant clients accept
+// for google.com, while any new Selfnet ending works without a new root.
 package ca
 
 import (
@@ -18,6 +19,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"sort"
 	"strings"
 	"time"
 )
@@ -54,6 +56,7 @@ func (a *Authority) NewIntermediate(validity time.Duration) (*Authority, error) 
 		MaxPathLenZero:              true,
 		PermittedDNSDomainsCritical: true,
 		PermittedDNSDomains:         a.Cert.PermittedDNSDomains,
+		ExcludedDNSDomains:          a.Cert.ExcludedDNSDomains,
 		ExcludedIPRanges:            a.Cert.ExcludedIPRanges,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, a.Cert, &key.PublicKey, a.Key)
@@ -77,6 +80,10 @@ func NewRoot(namespaces []string, validity time.Duration) (*Authority, error) {
 	if len(namespaces) == 0 {
 		return nil, errors.New("root needs at least one namespace constraint")
 	}
+	return makeRoot(namespaces, nil, validity)
+}
+
+func makeRoot(permitted, excluded []string, validity time.Duration) (*Authority, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
@@ -96,7 +103,8 @@ func NewRoot(namespaces []string, validity time.Duration) (*Authority, error) {
 		IsCA:                        true,
 		MaxPathLen:                  1,
 		PermittedDNSDomainsCritical: true,
-		PermittedDNSDomains:         namespaces,
+		PermittedDNSDomains:         permitted,
+		ExcludedDNSDomains:          excluded,
 		// Forbid IP SANs entirely: Selfnet certs are for names only.
 		ExcludedIPRanges: []*net.IPNet{
 			{IP: net.IPv4zero, Mask: net.CIDRMask(0, 32)},
@@ -114,6 +122,16 @@ func NewRoot(namespaces []string, validity time.Duration) (*Authority, error) {
 	return &Authority{Cert: cert, Key: key}, nil
 }
 
+// NewOpenRoot creates a root that may sign any name except those under the
+// excluded endings (the real internet's TLDs). IP addresses are excluded too.
+func NewOpenRoot(excluded []string, validity time.Duration) (*Authority, error) {
+	if len(excluded) < 100 {
+		return nil, errors.New("refusing an open root without the real-internet exclusion list")
+	}
+	sort.Strings(excluded)
+	return makeRoot(nil, excluded, validity)
+}
+
 // Leaf is an issued server certificate.
 type Leaf struct {
 	Cert *x509.Certificate
@@ -125,7 +143,7 @@ type Leaf struct {
 func (a *Authority) IssueKey(names []string, pub crypto.PublicKey, validity time.Duration) (*x509.Certificate, error) {
 	for _, n := range names {
 		if !a.permits(n) {
-			return nil, fmt.Errorf("name %q is outside this CA's namespaces %v", n, a.Cert.PermittedDNSDomains)
+			return nil, fmt.Errorf("this CA can't sign %q (real internet ending, or outside its namespaces)", n)
 		}
 	}
 	sn, err := serial()
@@ -166,7 +184,7 @@ func (a *Authority) Issue(names []string, validity time.Duration) (*Leaf, error)
 	}
 	for _, n := range names {
 		if !a.permits(n) {
-			return nil, fmt.Errorf("name %q is outside this CA's namespaces %v", n, a.Cert.PermittedDNSDomains)
+			return nil, fmt.Errorf("this CA can't sign %q (real internet ending, or outside its namespaces)", n)
 		}
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -200,6 +218,19 @@ func (a *Authority) Issue(names []string, validity time.Duration) (*Leaf, error)
 
 func (a *Authority) permits(name string) bool {
 	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	name = strings.TrimPrefix(name, "*.")
+	if !strings.Contains(name, ".") {
+		return false // never a bare ending
+	}
+	for _, d := range a.Cert.ExcludedDNSDomains {
+		d = strings.ToLower(strings.TrimPrefix(d, "."))
+		if name == d || strings.HasSuffix(name, "."+d) {
+			return false
+		}
+	}
+	if len(a.Cert.PermittedDNSDomains) == 0 {
+		return len(a.Cert.ExcludedDNSDomains) > 0 // open root
+	}
 	for _, d := range a.Cert.PermittedDNSDomains {
 		d = strings.ToLower(strings.TrimPrefix(d, "."))
 		if name == d || strings.HasSuffix(name, "."+d) {

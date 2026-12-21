@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"selfnet/internal/ca"
+	"selfnet/internal/trust"
 )
 
 func main() {
@@ -23,18 +24,26 @@ func main() {
 	case "init":
 		fs := flag.NewFlagSet("init", flag.ExitOnError)
 		dir := fs.String("dir", "ca", "output directory")
-		ns := fs.String("namespaces", "selfnet", "comma-separated namespaces the root may sign")
+		ns := fs.String("namespaces", "", "limit the root to these endings instead (e.g. selfnet,lige); default: any ending except the real internet's")
 		_ = fs.Parse(os.Args[2:])
 		check(os.MkdirAll(*dir, 0o700))
 		certPath := filepath.Join(*dir, "root.crt")
 		if _, err := os.Stat(certPath); err == nil {
 			fail("refusing to overwrite existing root in %s", *dir)
 		}
-		root, err := ca.NewRoot(strings.Split(*ns, ","), 10*365*24*time.Hour)
+		var root *ca.Authority
+		var err error
+		desc := "any ending except the real internet's " + fmt.Sprint(len(trust.RealEndings()))
+		if *ns != "" {
+			root, err = ca.NewRoot(strings.Split(*ns, ","), 10*365*24*time.Hour)
+			desc = *ns
+		} else {
+			root, err = ca.NewOpenRoot(trust.RealEndings(), 10*365*24*time.Hour)
+		}
 		check(err)
 		check(ca.WriteCert(certPath, root.Cert))
 		check(ca.WriteKey(filepath.Join(*dir, "root.key"), root.Key))
-		fmt.Printf("Root CA written to %s (constrained to %s). Keep root.key secret.\n", *dir, *ns)
+		fmt.Printf("Root CA written to %s (constrained to %s). Keep root.key secret.\n", *dir, desc)
 	case "intermediate":
 		fs := flag.NewFlagSet("intermediate", flag.ExitOnError)
 		dir := fs.String("dir", "ca", "root CA directory")

@@ -2,7 +2,7 @@
 
 **An independent internet namespace that you can join with one app.**
 
-Selfnet gives websites addresses like `https://mysite.selfnet` or `https://mysite.lige`, outside the ICANN DNS system and without hosting companies. Anyone can host a site from their own computer, even behind CGNAT or a phone hotspot, and visitors only need the Selfnet resolver.
+Selfnet gives websites addresses like `https://mysite.selfnet` or `https://mysite.lige`, outside the ICANN DNS system and without hosting companies. Anyone can also request a whole new ending (`.whatever`), and once it's approved it works on every device with no update. Anyone can host a site from their own computer, even behind CGNAT or a phone hotspot, and visitors only need the Selfnet resolver.
 
 - **Visitors:** install the resolver and open `.selfnet` sites in a normal browser, with a padlock. Normal internet use is untouched.
 - **Site owners:** `selfnet-host claim mysite.lige`, wait for approval, then `selfnet-host serve mysite.lige ./folder`. No public IP, port forwarding or VPN needed.
@@ -23,8 +23,8 @@ Then open **https://registry.selfnet** to see every registered site.
 
 What the installer changes, and nothing else:
 - a background service
-- a DNS rule that sends **only** `.selfnet .lige .self .sam .ulige` to it
-- the Selfnet root certificate, which can only vouch for those endings
+- a DNS rule that sends **only** Selfnet endings to it (the list updates itself as new endings are approved)
+- the Selfnet root certificate, which can never vouch for real internet endings such as `.com`
 
 ## Host a site
 
@@ -34,6 +34,7 @@ See **[docs/HOSTING.md](docs/HOSTING.md)**. Short version:
 selfnet-host claim mysite.lige          # request a name (reviewed by an admin)
 selfnet-host status mysite.lige         # pending → active
 selfnet-host serve mysite.lige ./site   # publish a folder, plus -sub blog=./blog for subdomains
+selfnet-host claim myending             # or request a whole new ending
 ```
 
 ## How it works
@@ -52,8 +53,9 @@ selfnet-host serve mysite.lige ./site   # publish a folder, plus -sub blog=./blo
 
 - **Only outgoing UDP**, for visitors and site owners alike. The relay can sit behind a free UDP tunnel.
 - **End-to-end HTTPS.** The relay sees only the requested name (SNI) and passes the encrypted connection through. It can't read pages, and a site certificate it doesn't hold would be rejected.
-- **A name-constrained CA.** The Selfnet root carries a critical X.509 Name Constraints extension limiting it to the Selfnet endings, so even a stolen key can't mint a certificate browsers accept for `google.com`. Sites get 90-day certificates from an online issuing CA; the root key stays offline.
+- **A name-constrained CA.** The Selfnet root carries a critical X.509 Name Constraints extension that excludes every real internet ending (the IANA root zone, about 1,450 endings, plus special-use names), so even a stolen key can't mint a certificate browsers accept for `google.com`, while new Selfnet endings need no new root. Sites get 90-day certificates from an online issuing CA; the root key stays offline.
 - **Ownership is a key, not an account.** Every registry request is signed with the owner's ed25519 key, and every change goes into a public log.
+- **New endings without updates.** Resolvers fetch the list of approved endings from the registry every 10 minutes, and never route an ending that exists on the real internet. They also download IANA's latest list daily.
 - **Validated answers.** Selfnet DNS answers containing records outside the asked-for ending are rejected and never cached, and Selfnet names are never sent to the normal DNS provider.
 
 ## Repository layout
@@ -67,7 +69,7 @@ selfnet-host serve mysite.lige ./site   # publish a folder, plus -sub blog=./blo
 | `cmd/selfnet-registry` | Registry API, public page and admin commands |
 | `cmd/selfnet-ca` | Root and issuing CA tool |
 | `cmd/selfnet-agent`, `cmd/selfnet-site` | Low-level agent and a test HTTPS site |
-| `internal/trust` | What every client ships with: root certificate, relay address, endings |
+| `internal/trust` | What every client ships with: root certificate, relay address, built-in endings, the real-internet ending list |
 | `docs/` | Hosting, operating and admin guides |
 
 ## Build
@@ -93,6 +95,7 @@ Clients embed `internal/trust/`. To run your **own** Selfnet network, see **[doc
 - A single relay and root server for now. Several independent operators, signed root zones and community relays are planned.
 - Certificates aren't revocable yet (they're short-lived instead), and there's no Certificate Transparency log.
 - Windows doesn't reliably enforce X.509 Name Constraints.
+- If ICANN adds a new real ending after a root is made, that root doesn't exclude it. Resolvers still refuse to route it, but a stolen root key could sign for it.
 
 ## License
 

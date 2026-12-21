@@ -81,12 +81,9 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 	fmt.Fprintln(out, "✓ service SelfnetResolver running")
 
 	// NRPT: Windows' built-in per-namespace DNS routing.
-	for _, ns := range namespaces {
-		if err := ps(fmt.Sprintf(`Add-DnsClientNrptRule -Namespace ".%s" -NameServers "127.0.0.1" -Comment "%s"`, ns, nrptComment)); err != nil {
-			return fmt.Errorf("NRPT rule: %w", err)
-		}
+	if err := SyncDNS(namespaces, io.Discard); err != nil {
+		return fmt.Errorf("NRPT rule: %w", err)
 	}
-	_ = ps("Clear-DnsClientCache")
 	fmt.Fprintln(out, "✓ ."+namespaces[0]+" routed to the resolver (NRPT)")
 
 	tmp, err := os.CreateTemp("", "selfnet-root-*.crt")
@@ -208,4 +205,24 @@ func copyFile(src, dst string) error {
 func Installed() bool {
 	_, err := os.Stat(statePath())
 	return err == nil
+}
+
+// SyncDNS makes the Selfnet NRPT rules match exactly these endings.
+// The service runs as LocalSystem, so it calls this itself when the
+// registry announces new endings.
+func SyncDNS(namespaces []string, out io.Writer) error {
+	if len(namespaces) == 0 {
+		return errors.New("no endings")
+	}
+	var want []string
+	for _, ns := range namespaces {
+		want = append(want, "'."+ns+"'")
+	}
+	script := fmt.Sprintf(`$want = @(%s)
+$have = @(Get-DnsClientNrptRule | Where-Object Comment -eq '%s')
+$changed = $false
+foreach ($r in $have) { if ($want -notcontains $r.Namespace[0]) { Remove-DnsClientNrptRule -Name $r.Name -Force; $changed = $true } }
+foreach ($n in $want) { if (-not ($have | Where-Object { $_.Namespace -contains $n })) { Add-DnsClientNrptRule -Namespace $n -NameServers '127.0.0.1' -Comment '%s'; $changed = $true } }
+if ($changed) { Clear-DnsClientCache }`, strings.Join(want, ","), nrptComment, nrptComment)
+	return ps(script)
 }

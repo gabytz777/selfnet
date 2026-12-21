@@ -13,12 +13,15 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 const (
 	binPath    = "/usr/local/bin/selfnet-resolver"
 	unitPath   = "/etc/systemd/system/selfnet-resolver.service"
 	dropInPath = "/etc/systemd/resolved.conf.d/selfnet.conf"
+	syncUnit   = "/etc/systemd/system/selfnet-dns-sync.service"
+	syncTimer  = "/etc/systemd/system/selfnet-dns-sync.timer"
 	sysCAPath  = "/usr/local/share/ca-certificates/selfnet-root.crt"
 	statePath  = "/var/lib/selfnet/install.json"
 	nick       = "Selfnet Root CA"
@@ -65,16 +68,37 @@ WantedBy=multi-user.target
 	if err := writeFile(unitPath, unit, 0o644); err != nil {
 		return err
 	}
-	domains := ""
-	for _, ns := range namespaces {
-		domains += " ~" + ns
+	if _, err := writeDropIn(namespaces); err != nil {
+		return err
 	}
-	if err := writeFile(dropInPath, fmt.Sprintf("[Resolve]\nDNS=%s\nDomains=%s\n", listenAddr, domains), 0o644); err != nil {
+	// The resolver runs unprivileged, so a small root timer copies its
+	// current endings (learned from the registry) into resolved's config.
+	if err := writeFile(syncUnit, fmt.Sprintf(`[Unit]
+Description=Selfnet: route new endings to the resolver
+After=selfnet-resolver.service
+
+[Service]
+Type=oneshot
+ExecStart=%s sync-dns
+`, binPath), 0o644); err != nil {
+		return err
+	}
+	if err := writeFile(syncTimer, `[Unit]
+Description=Selfnet: check for new endings
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+`, 0o644); err != nil {
 		return err
 	}
 	for _, args := range [][]string{
 		{"systemctl", "daemon-reload"},
 		{"systemctl", "enable", "--now", "selfnet-resolver"},
+		{"systemctl", "enable", "--now", "selfnet-dns-sync.timer"},
 		{"systemctl", "restart", "systemd-resolved"},
 	} {
 		if err := run(args...); err != nil {
@@ -122,8 +146,9 @@ func Uninstall(out io.Writer) error {
 	if b, err := os.ReadFile(statePath); err == nil {
 		_ = json.Unmarshal(b, &st)
 	}
+	_ = run("systemctl", "disable", "--now", "selfnet-dns-sync.timer")
 	_ = run("systemctl", "disable", "--now", "selfnet-resolver")
-	for _, p := range []string{dropInPath, unitPath, binPath, statePath} {
+	for _, p := range []string{dropInPath, unitPath, syncUnit, syncTimer, binPath, statePath} {
 		_ = os.Remove(p)
 	}
 	_ = run("systemctl", "daemon-reload")
@@ -218,4 +243,30 @@ func copyFile(src, dst string, mode os.FileMode) error {
 func Installed() bool {
 	_, err := os.Stat(statePath)
 	return err == nil
+}
+
+func writeDropIn(namespaces []string) (changed bool, err error) {
+	domains := ""
+	for _, ns := range namespaces {
+		domains += " ~" + ns
+	}
+	want := fmt.Sprintf("[Resolve]\nDNS=%s\nDomains=%s\n", listenAddr, domains)
+	if cur, err := os.ReadFile(dropInPath); err == nil && string(cur) == want {
+		return false, nil
+	}
+	return true, writeFile(dropInPath, want, 0o644)
+}
+
+// SyncDNS routes exactly these endings to the resolver, restarting
+// systemd-resolved only when something changed.
+func SyncDNS(namespaces []string, out io.Writer) error {
+	if len(namespaces) == 0 {
+		return errors.New("no endings")
+	}
+	changed, err := writeDropIn(namespaces)
+	if err != nil || !changed {
+		return err
+	}
+	fmt.Fprintln(out, "routing", strings.Join(namespaces, " "))
+	return run("systemctl", "try-reload-or-restart", "systemd-resolved")
 }

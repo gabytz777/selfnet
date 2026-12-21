@@ -6,16 +6,19 @@ import (
 	"context"
 	"log"
 	"net"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
+
+	"selfnet/internal/trust"
 )
 
 // Resolver is a dns.Handler that dispatches by namespace.
 type Resolver struct {
-	Namespaces []string  // FQDNs, e.g. "selfnet."
+	ns         atomic.Pointer[[]string] // FQDNs, e.g. "selfnet."
 	Selfnet    Exchanger // Selfnet DNS nodes (usually a *Failover)
 	Upstream   Exchanger // conventional DNS (DoH, DoT or plain)
 	Cache      *Cache
@@ -29,9 +32,7 @@ type Resolver struct {
 
 func New(namespaces []string, selfnet, upstream Exchanger) *Resolver {
 	r := &Resolver{Selfnet: selfnet, Upstream: upstream, Cache: NewCache(time.Hour), Timeout: 5 * time.Second}
-	for _, ns := range namespaces {
-		r.Namespaces = append(r.Namespaces, dns.Fqdn(strings.ToLower(ns)))
-	}
+	r.SetNamespaces(namespaces)
 	r.enabled.Store(true)
 	return r
 }
@@ -41,10 +42,44 @@ func New(namespaces []string, selfnet, upstream Exchanger) *Resolver {
 func (r *Resolver) SetEnabled(on bool) { r.enabled.Store(on) }
 func (r *Resolver) Enabled() bool      { return r.enabled.Load() }
 
+// SetNamespaces replaces the endings routed to Selfnet (e.g. after
+// fetching the registry's list). Real internet endings are always dropped,
+// so a hostile list can never take over .com.
+func (r *Resolver) SetNamespaces(list []string) {
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range list {
+		n = strings.ToLower(strings.Trim(strings.TrimSpace(n), "."))
+		if n == "" || strings.Contains(n, ".") || seen[n] || trust.IsReal(n) {
+			continue
+		}
+		seen[n] = true
+		out = append(out, dns.Fqdn(n))
+	}
+	sort.Strings(out)
+	r.ns.Store(&out)
+}
+
+// Namespaces returns the routed endings without dots, e.g. ["lige", "selfnet"].
+func (r *Resolver) Namespaces() []string {
+	var out []string
+	for _, n := range r.fqdns() {
+		out = append(out, strings.TrimSuffix(n, "."))
+	}
+	return out
+}
+
+func (r *Resolver) fqdns() []string {
+	if p := r.ns.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
 // NamespaceOf returns the Selfnet namespace a name belongs to, or "".
 func (r *Resolver) NamespaceOf(name string) string {
 	name = strings.ToLower(dns.Fqdn(name))
-	for _, ns := range r.Namespaces {
+	for _, ns := range r.fqdns() {
 		if dns.IsSubDomain(ns, name) {
 			return ns
 		}

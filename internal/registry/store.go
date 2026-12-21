@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"selfnet/internal/trust"
 )
 
 type Status string
@@ -30,6 +32,8 @@ const (
 
 // Domain is one registered (or requested) name, e.g. mysite.lige.
 // The owner automatically controls every subdomain (play.mysite.lige).
+// A name without a dot (e.g. "lige") is an ending: once approved, people
+// can request names under it.
 type Domain struct {
 	Name      string    `json:"name"`
 	Owner     string    `json:"owner"` // base64 ed25519 public key
@@ -57,24 +61,39 @@ var DefaultReserved = []string{
 	"hello", "demo", "localhost", "test", "example", "invalid",
 }
 
-var labelRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+var (
+	labelRE  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	endingRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,22}[a-z0-9]$`)
+)
+
+// IsEnding reports whether a (normalized) name is an ending, like "lige".
+func IsEnding(name string) bool { return !strings.Contains(name, ".") }
 
 // CheckName returns the normalized name, or why it can't be registered.
-// Only "<label>.<namespace>" can be requested; subdomains come with it.
+// Either "<label>.<ending>" (subdomains come with it) or a new ending
+// such as "xyz". Whether the ending is open is checked by Request.
 func (c *Config) CheckName(name string) (string, error) {
 	name = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
-	label, ns, ok := strings.Cut(name, ".")
-	if !ok || strings.Contains(ns, ".") {
-		return "", fmt.Errorf("ask for a name like mysite.%s (subdomains come with it)", c.Namespaces[0])
-	}
-	open := false
-	for _, n := range c.Namespaces {
-		if n == ns {
-			open = true
+	if IsEnding(name) {
+		if !endingRE.MatchString(name) || strings.Contains(name, "--") {
+			return "", errors.New("an ending is 2-24 lowercase letters, digits or hyphens, starting with a letter")
 		}
+		if trust.IsReal(name) {
+			return "", fmt.Errorf(".%s exists on the real internet; Selfnet can't use it", name)
+		}
+		for _, n := range c.Namespaces {
+			if n == name {
+				return "", fmt.Errorf(".%s already exists", name)
+			}
+		}
+		return name, nil
 	}
-	if !open {
-		return "", fmt.Errorf(".%s is not open for registration (open: %s)", ns, strings.Join(c.Namespaces, ", "))
+	label, ns, _ := strings.Cut(name, ".")
+	if strings.Contains(ns, ".") {
+		return "", fmt.Errorf("ask for a name like mysite.%s (subdomains come with it)", ns[strings.LastIndex(ns, ".")+1:])
+	}
+	if trust.IsReal(ns) {
+		return "", fmt.Errorf(".%s is a real internet ending, not Selfnet", ns)
 	}
 	if !labelRE.MatchString(label) || strings.Contains(label, "--") {
 		return "", errors.New("use lowercase letters, digits and single hyphens (max 63)")
@@ -177,6 +196,12 @@ func (s *Store) Request(name, owner string) error {
 		return err
 	}
 	err = s.Update(func(st *state) error {
+		if !IsEnding(name) {
+			_, ns, _ := strings.Cut(name, ".")
+			if !s.open(st, ns) {
+				return fmt.Errorf(".%s is not open for registration (open: %s)", ns, strings.Join(s.endings(st), ", "))
+			}
+		}
 		if d, ok := st.Domains[name]; ok {
 			if d.Owner == owner && d.Status == Pending {
 				return errors.New("already requested; waiting for approval")
@@ -244,6 +269,10 @@ func (s *Store) Decide(name, action, note string) error {
 				return fmt.Errorf("%s is %s, not pending", name, d.Status)
 			}
 			d.Status, d.Token, d.Expires = Active, newToken(), now.Add(s.Cfg.Term)
+			if IsEnding(name) {
+				// Endings don't expire and have no site of their own.
+				d.Token, d.Expires = "", now.AddDate(100, 0, 0)
+			}
 		case "reject":
 			if d.Status != Pending {
 				return fmt.Errorf("%s is %s, not pending", name, d.Status)
@@ -283,6 +312,34 @@ func (s *Store) Touch(name string) {
 		}
 		return errNoSave
 	})
+}
+
+// Endings lists every ending open for registration: the configured ones
+// plus approved endings.
+func (s *Store) Endings() []string {
+	var out []string
+	s.View(func(st *state) { out = s.endings(st) })
+	return out
+}
+
+func (s *Store) endings(st *state) []string {
+	out := append([]string(nil), s.Cfg.Namespaces...)
+	for _, d := range st.Domains {
+		if IsEnding(d.Name) && live(d) {
+			out = append(out, d.Name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *Store) open(st *state, ns string) bool {
+	for _, e := range s.endings(st) {
+		if e == ns {
+			return true
+		}
+	}
+	return false
 }
 
 func newToken() string {

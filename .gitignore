@@ -9,3 +9,4 @@
 *.keystore
 *.key
 .env
+/ca-v2/

@@ -2,7 +2,7 @@
 
 You can host a website on Selfnet from your own computer: a laptop, an old PC, a Raspberry Pi. You don't need a public IP address, port forwarding or a hosting company. It works behind a router, behind CGNAT, even on a phone hotspot, because your computer only makes **outgoing** connections.
 
-Your site gets an address like `https://mysite.selfnet` or `https://mysite.lige`, with a padlock. Every subdomain comes with it: `blog.mysite.selfnet`, `play.mysite.selfnet`, and so on.
+Your site gets an address like `https://mysite.selfnet` or `https://mysite.lige`, with a padlock. You can even request your own ending. Every subdomain comes with it: `blog.mysite.selfnet`, `play.mysite.selfnet`, and so on.
 
 ## What you need
 
@@ -80,6 +80,17 @@ loginctl enable-linger $USER   # keep it running when you're logged out
 ```
 
 On Windows, you can start it with Task Scheduler at log-on.
+
+## Request your own ending
+
+Want `.something` instead of `.lige`? Request the ending itself, without a dot:
+
+```bash
+selfnet-host claim something
+selfnet-host status something
+```
+
+Endings that exist on the real internet (`.com`, `.app`, `.dev`…) are never allowed. Once an admin approves it, **anyone** can request names under it, for example `selfnet-host claim mysite.something`. Every device picks up the new ending within about 10 minutes, with no update.
 
 ## Updating your site
 

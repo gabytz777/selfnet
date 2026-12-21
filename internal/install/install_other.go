@@ -17,3 +17,5 @@ func Uninstall(out io.Writer) error {
 }
 
 func Installed() bool { return false }
+
+func SyncDNS(namespaces []string, out io.Writer) error { return nil }

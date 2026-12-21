@@ -5,14 +5,17 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"time"
 
@@ -53,6 +56,17 @@ func main() {
 		fmt.Println("Selfnet installed. Restart your browser and open https://hello.selfnet")
 	case "uninstall":
 		check(install.Uninstall(os.Stdout))
+	case "sync-dns":
+		// Run as root by the selfnet-dns-sync timer: copy the running
+		// resolver's endings into the OS DNS routing.
+		resp, err := http.Get("http://127.0.0.1:5380/status")
+		check(err)
+		var st struct {
+			Namespaces []string `json:"namespaces"`
+		}
+		check(json.NewDecoder(resp.Body).Decode(&st))
+		resp.Body.Close()
+		check(install.SyncDNS(st.Namespaces, os.Stdout))
 	default:
 		fmt.Fprintln(os.Stderr, "usage: selfnet-resolver [run [flags] | install | uninstall]")
 		os.Exit(2)
@@ -120,6 +134,7 @@ func runResolver() {
 		go func() { log.Fatal(f.ServeFixed(dl, "ns1.selfnet")) }()
 		r.LocalIP = net.ParseIP(*fwdIP).To4()
 		log.Printf("forwarder: %s -> relay %s over QUIC", hl.Addr(), addr)
+		go syncEndings(r, f, pool, splitList(*namespaces))
 	}
 
 	errc := make(chan error, 3)
@@ -131,7 +146,7 @@ func runResolver() {
 		go func() { errc <- http.ListenAndServe(*control, controlAPI(r, *upstream, *nodes)) }()
 	}
 	log.Printf("selfnet-resolver: DNS on %s, namespaces %v, nodes %s, upstream %s",
-		*listen, r.Namespaces, *nodes, *upstream)
+		*listen, r.Namespaces(), *nodes, *upstream)
 	log.Fatal(<-errc)
 }
 
@@ -177,7 +192,7 @@ func controlAPI(r *resolver.Resolver, upstream, nodes string) http.Handler {
 	status := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"enabled": r.Enabled(), "namespaces": r.Namespaces,
+			"enabled": r.Enabled(), "namespaces": r.Namespaces(),
 			"selfnet_nodes": splitList(nodes), "upstream": upstream,
 		})
 	}
@@ -185,4 +200,70 @@ func controlAPI(r *resolver.Resolver, upstream, nodes string) http.Handler {
 	mux.HandleFunc("POST /enable", func(w http.ResponseWriter, q *http.Request) { r.SetEnabled(true); status(w, q) })
 	mux.HandleFunc("POST /disable", func(w http.ResponseWriter, q *http.Request) { r.SetEnabled(false); status(w, q) })
 	return mux
+}
+
+// syncEndings keeps the routed endings in step with the registry, so new
+// Selfnet endings work without reinstalling. It also merges IANA's latest
+// list of real endings: those are never routed, whatever the registry says.
+func syncEndings(r *resolver.Resolver, f *relay.Forwarder, pool *x509.CertPool, builtin []string) {
+	reg := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{
+		DialContext:     func(context.Context, string, string) (net.Conn, error) { return f.DialName("registry.selfnet") },
+		TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "registry.selfnet", MinVersion: tls.VersionTLS12},
+	}}
+	var lastIANA time.Time
+	for wait := 3 * time.Second; ; time.Sleep(wait) {
+		if time.Since(lastIANA) > 24*time.Hour {
+			if n, err := updateReal(); err == nil {
+				lastIANA = time.Now()
+				if n > 0 {
+					log.Printf("endings: %d new real internet endings from IANA", n)
+				}
+			}
+		}
+		list, err := fetchEndings(reg)
+		if err != nil {
+			log.Printf("endings: %v (keeping %v)", err, r.Namespaces())
+			wait = time.Minute
+			continue
+		}
+		before := strings.Join(r.Namespaces(), ",")
+		r.SetNamespaces(append(append([]string(nil), builtin...), list...))
+		if now := strings.Join(r.Namespaces(), ","); now != before {
+			log.Printf("endings: now routing %s", now)
+			if runtime.GOOS == "windows" && install.Installed() {
+				if err := install.SyncDNS(r.Namespaces(), io.Discard); err != nil {
+					log.Printf("endings: NRPT: %v", err)
+				}
+			}
+		}
+		wait = 10 * time.Minute
+	}
+}
+
+func fetchEndings(c *http.Client) ([]string, error) {
+	resp, err := c.Get("https://registry.selfnet/v1/endings")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("registry: %s", resp.Status)
+	}
+	var list []string
+	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&list)
+	return list, err
+}
+
+func updateReal() (int, error) {
+	c := &http.Client{Timeout: 30 * time.Second}
+	resp, err := c.Get("https://data.iana.org/TLD/tlds-alpha-by-domain.txt")
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil || resp.StatusCode != 200 || len(b) < 5000 {
+		return 0, fmt.Errorf("IANA list unavailable")
+	}
+	return trust.AddReal(string(b)), nil
 }

@@ -236,13 +236,12 @@ func serveLoop(l net.Listener, h func(net.Conn)) error {
 	}
 }
 
+// inNamespaces accepts any Selfnet name: at least two labels and not under
+// a real internet ending. Which names actually have a site is decided by
+// the agents' tokens.
 func inNamespaces(name string) bool {
-	for _, ns := range trust.Namespaces() {
-		if strings.HasSuffix(name, "."+ns) {
-			return true
-		}
-	}
-	return false
+	i := strings.LastIndex(name, ".")
+	return i > 0 && !trust.IsReal(name[i+1:])
 }
 
 // streamConn makes a QUIC stream usable as a net.Conn (for http clients).

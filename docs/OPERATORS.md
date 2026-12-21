@@ -13,12 +13,12 @@ A Selfnet network is three small services on one machine (the **relay host**), p
 
 ```bash
 go build -o bin/ ./cmd/...
-bin/selfnet-ca init -dir ca -namespaces selfnet,lige,self,sam,ulige
+bin/selfnet-ca init -dir ca          # any ending except the real internet's
 bin/selfnet-ca intermediate -dir ca -out relayhost/issuing
 ```
 
 - `ca/root.key` is the most sensitive file in the system. Keep it offline and backed up, and never put it on the relay host.
-- List every ending you might ever want now. Adding one later means a new root and reinstalling every client.
+- The root excludes the real internet's endings as listed in `internal/trust/icann.txt` when you run `init`. Refresh that file from https://data.iana.org/TLD/tlds-alpha-by-domain.txt first. New Selfnet endings never need a new root.
 
 Issue the service certificates with the issuing CA:
 
@@ -38,7 +38,7 @@ Edit `internal/trust/` and rebuild every client:
 |---|---|
 | `root.crt` | your `ca/root.crt` |
 | `relay.txt` | `quic://<public host or IP>:<public UDP port>#relay.selfnet` |
-| `namespaces.txt` | the endings, one per line (must match the root) |
+| `namespaces.txt` | built-in endings; more are fetched from the registry at runtime |
 | `nodes.txt` | `tls://127.53.0.1:853#ns1.selfnet` (leave as is: DNS goes through the tunnel) |
 
 ```bash

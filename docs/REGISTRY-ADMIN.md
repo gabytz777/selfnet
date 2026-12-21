@@ -14,7 +14,7 @@ cd ~/selfnet
 ./selfnet-registry list                             # everything
 ```
 
-Approving a name takes effect within seconds: DNS records, the relay token and certificate issuing all switch on automatically.
+Approving a name takes effect within seconds: DNS records, the relay token and certificate issuing all switch on automatically. Approving an ending (a request without a dot, like `coolstuff`) opens it for names; resolvers start routing it within about 10 minutes.
 
 ## Problems and disputes
 
@@ -33,7 +33,8 @@ Always write a reason. It's shown to the owner and goes into the public log (`ht
 - **Reserved names:** `ns1 ns2 relay registry www admin root api mail selfnet support help security abuse login account hello demo localhost test example invalid`. They're in `internal/registry/store.go` (`DefaultReserved`).
 - **Term:** 1 year, renewed automatically every time the owner's site renews its certificate.
 - **Limit:** 3 pending requests per owner key.
-- **Open endings:** set with `-namespaces` (for example `selfnet,lige`). `.self`, `.sam` and `.ulige` are covered by the root certificate and routed by every app, but closed for registration. To open one, add it to `-namespaces` in the `selfnet-registry` service. No app update is needed.
+- **Endings:** the built-in ones are set with `-namespaces` (for example `selfnet,lige`). People request new ones with `selfnet-host claim myending`; they show up in `pending` like names and you approve them the same way. Real internet endings are refused automatically. An approved ending doesn't expire; `delete` removes it. Names under it still need your approval.
+- **Ending review:** refuse endings that look like real brands or future real endings (`.google`, `.shop`), misleading ones (`.bank`), and offensive ones. Every approved ending starts routing on every device within about 10 minutes.
 
 ## Files on the relay host (`~/selfnet`)
 

@@ -27,6 +27,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/request", s.api)
 	mux.HandleFunc("GET /v1/domains", s.domains)
+	mux.HandleFunc("GET /v1/endings", s.endingsList)
 	mux.HandleFunc("GET /v1/log", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		f, err := os.Open(s.Store.path("log.jsonl"))
@@ -70,7 +71,11 @@ func (s *Server) api(w http.ResponseWriter, hr *http.Request) {
 			return
 		}
 		log.Printf("registry: %s requested", name)
-		reply(w, 200, Response{Status: Pending, Message: "Requested. An admin will review it; check back with status."})
+		msg := "Requested. An admin will review it; check back with status."
+		if IsEnding(name) {
+			msg = "Ending ." + name + " requested. An admin will review it; once approved, anyone can request names under it."
+		}
+		reply(w, 200, Response{Status: Pending, Message: msg})
 
 	case "status":
 		d, ok := s.Store.Get(name)
@@ -86,8 +91,8 @@ func (s *Server) api(w http.ResponseWriter, hr *http.Request) {
 
 	case "cert":
 		d, ok := s.Store.Get(name)
-		if !ok || d.Owner != req.PubKey || !live(&d) {
-			reply(w, 403, Response{Error: name + " is not active for this key"})
+		if !ok || d.Owner != req.PubKey || !live(&d) || IsEnding(d.Name) {
+			reply(w, 403, Response{Error: name + " is not an active site name for this key"})
 			return
 		}
 		cert, err := s.issue(d.Name, req.CSR)
@@ -136,16 +141,24 @@ type publicDomain struct {
 	Name    string    `json:"name"`
 	Status  Status    `json:"status"`
 	Expires time.Time `json:"expires,omitempty"`
+	Site    bool      `json:"site"` // false for an ending
 }
 
 func (s *Server) public() []publicDomain {
 	var out []publicDomain
 	for _, d := range s.Store.List("") {
 		if d.Status == Active || d.Status == Pending || d.Status == Suspended {
-			out = append(out, publicDomain{d.Name, d.Status, d.Expires})
+			out = append(out, publicDomain{d.Name, d.Status, d.Expires, !IsEnding(d.Name)})
 		}
 	}
 	return out
+}
+
+// endingsList is what resolvers fetch to learn which endings to route.
+func (s *Server) endingsList(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "max-age=300")
+	json.NewEncoder(w).Encode(s.Store.Endings())
 }
 
 func (s *Server) domains(w http.ResponseWriter, _ *http.Request) {
@@ -160,14 +173,14 @@ table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.3em .6e
 code{background:#f3f3f3;padding:.1em .3em;border-radius:3px}.pending{color:#a60}.suspended{color:#b00}</style></head><body>
 <h1>Selfnet Registry</h1>
 <p>Open endings: {{range .NS}}<code>.{{.}}</code> {{end}}</p>
-<p>Request a name with <code>selfnet-host claim mysite.{{index .NS 0}}</code>. Every request is reviewed by an admin.
+<p>Request a name with <code>selfnet-host claim mysite.{{index .NS 0}}</code>, or a whole new ending with <code>selfnet-host claim myending</code>. Every request is reviewed by an admin.
 Names last a year and renew automatically while the site is online. Every change is public: <a href="/v1/log">log</a>.</p>
 <h2>Domains</h2><table><tr><th>Name</th><th>Status</th><th>Expires</th></tr>
-{{range .Domains}}<tr><td>{{if eq .Status "active"}}<a href="https://{{.Name}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td>
+{{range .Domains}}<tr><td>{{if and (eq .Status "active") .Site}}<a href="https://{{.Name}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td>
 <td class="{{.Status}}">{{.Status}}</td><td>{{if not .Expires.IsZero}}{{.Expires.Format "2006-01-02"}}{{end}}</td></tr>{{end}}
 </table></body></html>`))
 
 func (s *Server) page(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	pageTmpl.Execute(w, map[string]any{"NS": s.Store.Cfg.Namespaces, "Domains": s.public()})
+	pageTmpl.Execute(w, map[string]any{"NS": s.Store.Endings(), "Domains": s.public()})
 }

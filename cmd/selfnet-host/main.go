@@ -4,6 +4,7 @@
 //	selfnet-host status mysite.selfnet         # pending / active / rejected
 //	selfnet-host serve mysite.selfnet ./site   # publish a folder (after approval)
 //	    -sub play=./other                      #   + play.mysite.selfnet
+//	selfnet-host claim myending                # ask for a whole new ending
 //
 // Your owner key lives in ~/.config/selfnet/owner.key. Back it up: it IS
 // your ownership of the name. Only outgoing UDP is needed, so it works
@@ -84,7 +85,7 @@ func main() {
 	case "status":
 		r := h.call("status", "")
 		fmt.Printf("%s: %s", name, r.Status)
-		if !r.Expires.IsZero() {
+		if !r.Expires.IsZero() && strings.Contains(name, ".") {
 			fmt.Printf(" (until %s)", r.Expires.Format("2006-01-02"))
 		}
 		if r.Message != "" {
@@ -92,6 +93,9 @@ func main() {
 		}
 		fmt.Println()
 	case "serve":
+		if !strings.Contains(name, ".") {
+			fail("%s is an ending, not a site: claim a name under it, e.g. mysite.%s", name, name)
+		}
 		if len(pos) < 1 {
 			fail("give the folder to publish: selfnet-host serve %s ./site", name)
 		}
@@ -102,7 +106,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: selfnet-host claim|status NAME  |  selfnet-host serve NAME ./folder [-sub label=./folder]")
+	fmt.Fprintln(os.Stderr, "usage: selfnet-host claim|status NAME (or ENDING)  |  selfnet-host serve NAME ./folder [-sub label=./folder]")
 	os.Exit(2)
 }
 
@@ -270,14 +274,31 @@ func values(m map[string]string) []string {
 	return v
 }
 
-// renew gets a new certificate when there is none or it expires within 30
-// days. Each renewal also extends the name's registration.
+// trusted reports whether a certificate chains to the current Selfnet
+// root (it may not after the network rotates its root).
+func (h *host) trusted(kp tls.Certificate) bool {
+	leaf, err := x509.ParseCertificate(kp.Certificate[0])
+	if err != nil {
+		return false
+	}
+	inter := x509.NewCertPool()
+	for _, c := range kp.Certificate[1:] {
+		if ic, err := x509.ParseCertificate(c); err == nil {
+			inter.AddCert(ic)
+		}
+	}
+	_, err = leaf.Verify(x509.VerifyOptions{DNSName: h.name, Roots: h.pool, Intermediates: inter})
+	return err == nil
+}
+
+// renew gets a new certificate when there is none, it expires within 30
+// days, or it no longer chains to the current root. Each renewal also extends the name's registration.
 func (h *host) renew(cs *certStore, first bool) error {
 	sdir := filepath.Join(h.cfg, "sites", h.name)
 	os.MkdirAll(sdir, 0o700)
 	crtP, keyP := filepath.Join(sdir, "tls.crt"), filepath.Join(sdir, "tls.key")
 	if kp, err := tls.LoadX509KeyPair(crtP, keyP); err == nil {
-		if leaf, err := x509.ParseCertificate(kp.Certificate[0]); err == nil && time.Until(leaf.NotAfter) > 30*24*time.Hour {
+		if leaf, err := x509.ParseCertificate(kp.Certificate[0]); err == nil && time.Until(leaf.NotAfter) > 30*24*time.Hour && h.trusted(kp) {
 			if first {
 				cs.mu.Lock()
 				cs.cert = &kp
