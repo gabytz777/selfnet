@@ -47,6 +47,17 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// Record the install before changing anything, so that if a later
+	// step fails, uninstall still removes what was done (the certificate
+	// serial is known up front).
+	serial, _ := certSerial(rootPEM)
+	if err := os.MkdirAll(filepath.Dir(statePath()), 0o755); err != nil {
+		return err
+	}
+	b, _ := json.Marshal(winState{CertSerial: serial})
+	if err := os.WriteFile(statePath(), b, 0o600); err != nil {
+		return err
+	}
 	dir := installDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -112,7 +123,6 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 	if err := run("certutil", "-f", "-addstore", "Root", tmp.Name()); err != nil {
 		return fmt.Errorf("trust root: %w", err)
 	}
-	serial, _ := certSerial(rootPEM)
 	fmt.Fprintln(out, "[OK] Certificate trusted by Windows and your browsers")
 
 	// Settings → Apps entry.
@@ -126,10 +136,7 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 		k.SetDWordValue("NoRepair", 1)
 		k.Close()
 	}
-
-	os.MkdirAll(filepath.Dir(statePath()), 0o755)
-	b, _ := json.Marshal(winState{CertSerial: serial})
-	return os.WriteFile(statePath(), b, 0o600)
+	return nil
 }
 
 // Uninstall removes the service, NRPT rules, root certificate and files.
@@ -227,10 +234,15 @@ func copyFile(src, dst string) error {
 	return err
 }
 
-// Installed reports whether Selfnet is installed.
+// Installed reports whether Selfnet is installed, even partly (an
+// install that failed halfway).
 func Installed() bool {
-	_, err := os.Stat(statePath())
-	return err == nil
+	for _, p := range []string{statePath(), filepath.Join(installDir(), "selfnet-resolver.exe")} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // SyncDNS makes the Selfnet NRPT rules match exactly these endings.

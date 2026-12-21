@@ -56,6 +56,13 @@ then run this installer again`)
 	if err != nil {
 		return err
 	}
+	// Record the install before changing anything, so that if a later
+	// step fails, "selfnet uninstall" still knows there is something to
+	// remove. It is rewritten with the browser stores at the end.
+	st := State{}
+	if err := saveState(st); err != nil {
+		return err
+	}
 	if err := copyFile(self, binPath, 0o755); err != nil {
 		return fmt.Errorf("copy binary: %w", err)
 	}
@@ -153,7 +160,6 @@ WantedBy=timers.target
 	}
 
 	// Browser stores of the user who ran sudo.
-	st := State{}
 	if u, err := invokingUser(); err == nil {
 		st.Owner = u.Username
 		if _, err := exec.LookPath("certutil"); err != nil {
@@ -173,6 +179,10 @@ WantedBy=timers.target
 			}
 		}
 	}
+	return saveState(st)
+}
+
+func saveState(st State) error {
 	b, _ := json.MarshalIndent(st, "", "  ")
 	return writeFile(statePath, string(b), 0o600)
 }
@@ -285,10 +295,16 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	return os.Rename(tmp, dst)
 }
 
-// Installed reports whether Selfnet is installed.
+// Installed reports whether Selfnet is installed, even partly (an
+// install that failed halfway, or one from before the install record).
+// The Arch package's files (/usr/bin, /usr/lib/systemd) don't count.
 func Installed() bool {
-	_, err := os.Stat(statePath)
-	return err == nil
+	for _, p := range []string{statePath, unitPath, binPath} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // dropIn is the systemd-resolved snippet routing namespaces to the
