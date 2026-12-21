@@ -315,3 +315,25 @@ func TestCacheForgetsNamesNeverAskedAgain(t *testing.T) {
 		t.Fatalf("cache grew to %d past its cap of 10", n)
 	}
 }
+
+func TestNewEndingIsNotStuckOnCachedNXDOMAIN(t *testing.T) {
+	up := &fixed{fn: func(req *dns.Msg) (*dns.Msg, error) {
+		m := new(dns.Msg)
+		m.SetRcode(req, dns.RcodeNameError)
+		soa, _ := dns.NewRR(". 3600 IN SOA a. b. 1 1 1 1 3600")
+		m.Ns = []dns.RR{soa}
+		return m, nil
+	}}
+	sn := &fixed{fn: aReply("10.0.0.9")}
+	r := New([]string{"selfnet"}, sn, up)
+	req := new(dns.Msg)
+	req.SetQuestion("site.newend.", dns.TypeA)
+	if got := r.Resolve(context.Background(), req); got.Rcode != dns.RcodeNameError {
+		t.Fatalf("before: rcode %d", got.Rcode)
+	}
+	r.SetNamespaces([]string{"selfnet", "newend"})
+	got := r.Resolve(context.Background(), req)
+	if got.Rcode != dns.RcodeSuccess || len(got.Answer) != 1 {
+		t.Fatalf("after the ending was added: %v", got)
+	}
+}

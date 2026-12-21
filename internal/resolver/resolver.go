@@ -6,6 +6,7 @@ import (
 	"context"
 	"log"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -52,7 +53,13 @@ func (r *Resolver) SetNamespaces(list []string) {
 		out = append(out, dns.Fqdn(n))
 	}
 	sort.Strings(out)
-	r.ns.Store(&out)
+	old := r.ns.Swap(&out)
+	// Cached answers came from whichever side the routing chose at the
+	// time: a new ending would keep the old internet's NXDOMAIN, and a
+	// dropped one would keep Selfnet answers. Start over when it changes.
+	if old != nil && !slices.Equal(*old, out) && r.Cache != nil {
+		r.Cache.Flush()
+	}
 }
 
 // Namespaces returns the routed endings without dots, e.g. ["lige", "selfnet"].
