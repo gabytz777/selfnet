@@ -112,6 +112,10 @@ func main() {
 		publish()
 		past := map[string]string{"approve": "approved", "reject": "rejected", "suspend": "suspended", "restore": "restored", "delete": "deleted", "static": "set to static files only"}
 		fmt.Printf("%s: %s\n", arg(0), past[cmd])
+	case "transfer":
+		check(st.Transfer(arg(0), arg(1), "admin"))
+		publish()
+		fmt.Printf("%s now belongs to %.12s…; serve it with that owner key.\n", arg(0), arg(1))
 	case "admin-new":
 		seed, err := st.NewAdmin(strings.Join(fs.Args(), " "))
 		check(err)
@@ -141,7 +145,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: selfnet-registry serve | pending | list | approve NAME | reject NAME [reason] | suspend NAME [reason] | restore NAME | static NAME [reason] | delete NAME | log | admin-new [label] | admin-add KEY [label] | admin-remove KEY | admins")
+	fmt.Fprintln(os.Stderr, "usage: selfnet-registry serve | pending | list | approve NAME | reject NAME [reason] | suspend NAME [reason] | restore NAME | static NAME [reason] | delete NAME | transfer NAME OWNERKEY | log | admin-new [label] | admin-add KEY [label] | admin-remove KEY | admins")
 	os.Exit(2)
 }
 

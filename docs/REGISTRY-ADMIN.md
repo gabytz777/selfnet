@@ -26,6 +26,7 @@ cd ~/selfnet
 ./selfnet-registry reject  mysite.lige "name too close to an existing site"
 ./selfnet-registry list                             # everything
 ./selfnet-registry static mysite.lige "not what was described"   # take away app permission
+./selfnet-registry transfer mysite.lige <owner public key>       # give a name to another key
 ```
 
 `pending` also lists active sites that asked to run an app (KIND `WANTS DYNAMIC`), with the owner's description underneath. `approve` grants it, `reject` keeps the site static. Read the description: approve only apps you're comfortable relaying, and suspend sites that run something else.

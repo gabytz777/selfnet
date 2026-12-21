@@ -6,7 +6,9 @@
 package registry
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -350,6 +352,35 @@ func (s *Store) DecideBy(name, action, note, by string) error {
 	})
 	if err == nil {
 		s.logEvent(Event{Action: action + "d", Name: name, By: by, Detail: note})
+	}
+	return err
+}
+
+// Transfer gives a name to another owner key (base64 ed25519). The
+// relay token is replaced, so the old owner's running site stops.
+func (s *Store) Transfer(name, newOwner, by string) error {
+	if b, err := base64.StdEncoding.DecodeString(newOwner); err != nil || len(b) != ed25519.PublicKeySize {
+		return errors.New("that isn't an owner public key")
+	}
+	name = strings.ToLower(name)
+	var old string
+	err := s.Update(func(st *state) error {
+		d, ok := st.Domains[name]
+		if !ok {
+			return fmt.Errorf("no such name: %s", name)
+		}
+		if d.Owner == newOwner {
+			return fmt.Errorf("%s already belongs to that key", name)
+		}
+		old, d.Owner = d.Owner, newOwner
+		if d.Token != "" {
+			d.Token = newToken()
+		}
+		d.Decided = time.Now().UTC()
+		return nil
+	})
+	if err == nil {
+		s.logEvent(Event{Action: "transferred", Name: name, By: by, Detail: short(old) + " → " + short(newOwner)})
 	}
 	return err
 }

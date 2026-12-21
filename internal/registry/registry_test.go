@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
@@ -232,5 +233,31 @@ func TestSignatureCoversPurpose(t *testing.T) {
 	r.Dynamic = true
 	if r.Verify() == nil {
 		t.Fatal("tampered dynamic flag verified")
+	}
+}
+
+func TestTransfer(t *testing.T) {
+	s := &Store{Cfg: Config{Dir: t.TempDir(), Namespaces: []string{"lige"}, Reserved: DefaultReserved,
+		RelayIP: "192.0.2.1", MaxPending: 3, Term: time.Hour}}
+	a, _, _ := ed25519.GenerateKey(rand.Reader)
+	b, _, _ := ed25519.GenerateKey(rand.Reader)
+	ka, kb := base64.StdEncoding.EncodeToString(a), base64.StdEncoding.EncodeToString(b)
+	if err := s.Request("x.lige", ka); err != nil {
+		t.Fatal(err)
+	}
+	s.Decide("x.lige", "approve", "")
+	before, _ := s.Get("x.lige")
+	if err := s.Transfer("x.lige", "nope", "t"); err == nil {
+		t.Fatal("accepted a bad key")
+	}
+	if err := s.Transfer("x.lige", kb, "t"); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := s.Get("x.lige")
+	if after.Owner != kb || after.Token == before.Token || after.Status != Active {
+		t.Fatalf("after transfer: %+v", after)
+	}
+	if err := s.Transfer("x.lige", kb, "t"); err == nil {
+		t.Fatal("transfer to the same key should fail")
 	}
 }
