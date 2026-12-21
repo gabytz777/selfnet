@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync/atomic"
@@ -244,5 +245,95 @@ func TestSetNamespacesDropsReal(t *testing.T) {
 	}
 	if r.NamespaceOf("google.com.") != "" || r.NamespaceOf("x.brandnew.") != "brandnew." {
 		t.Fatal("routing wrong")
+	}
+}
+
+func TestSetNamespacesDropsUnsafeEndings(t *testing.T) {
+	r := New([]string{"selfnet", "x';Start-Process calc;'", "a b", "com", "lige", "x\ny"}, nil, nil)
+	if got := strings.Join(r.Namespaces(), ","); got != "lige,selfnet" {
+		t.Fatalf("got %s", got)
+	}
+}
+
+type udpWriter struct {
+	recorder
+}
+
+func (udpWriter) RemoteAddr() net.Addr { return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5000} }
+
+func TestLargeUDPAnswerIsTruncated(t *testing.T) {
+	big := &fixed{fn: func(req *dns.Msg) (*dns.Msg, error) {
+		m := new(dns.Msg)
+		m.SetReply(req)
+		for i := 0; i < 60; i++ {
+			rr, _ := dns.NewRR(req.Question[0].Name + " 60 IN TXT \"" + strings.Repeat("x", 100) + "\"")
+			m.Answer = append(m.Answer, rr)
+		}
+		return m, nil
+	}}
+	r := New([]string{"selfnet"}, big, big)
+	req := new(dns.Msg)
+	req.SetQuestion("big.example.", dns.TypeTXT)
+	w := &udpWriter{}
+	r.ServeDNS(w, req)
+	b, _ := w.msg.Pack()
+	if !w.msg.Truncated || len(b) > dns.MinMsgSize {
+		t.Fatalf("tc=%v size=%d", w.msg.Truncated, len(b))
+	}
+	// The cached copy stays whole for TCP clients.
+	if full := r.Resolve(context.Background(), req); full.Truncated || len(full.Answer) != 60 {
+		t.Fatalf("cache damaged: tc=%v answers=%d", full.Truncated, len(full.Answer))
+	}
+}
+
+func TestCacheForgetsNamesNeverAskedAgain(t *testing.T) {
+	c := NewCache(time.Hour)
+	now := time.Unix(1000, 0)
+	c.now = func() time.Time { return now }
+	reply := func(name string) (dns.Question, *dns.Msg) {
+		q := dns.Question{Name: name, Qtype: dns.TypeA, Qclass: dns.ClassINET}
+		m := new(dns.Msg)
+		m.SetQuestion(name, dns.TypeA)
+		rr, _ := dns.NewRR(name + " 30 IN A 10.0.0.1")
+		m.Answer = []dns.RR{rr}
+		return q, m
+	}
+	for i := 0; i < 100; i++ {
+		c.Put(reply(fmt.Sprintf("a%d.example.", i)))
+	}
+	now = now.Add(2 * time.Minute) // all expired, none asked again
+	c.Put(reply("fresh.example."))
+	if n := c.Len(); n != 1 {
+		t.Fatalf("%d entries kept, want 1", n)
+	}
+
+	c.MaxEntries = 10
+	for i := 0; i < 50; i++ {
+		c.Put(reply(fmt.Sprintf("b%d.example.", i)))
+	}
+	if n := c.Len(); n > 10 {
+		t.Fatalf("cache grew to %d past its cap of 10", n)
+	}
+}
+
+func TestNewEndingIsNotStuckOnCachedNXDOMAIN(t *testing.T) {
+	up := &fixed{fn: func(req *dns.Msg) (*dns.Msg, error) {
+		m := new(dns.Msg)
+		m.SetRcode(req, dns.RcodeNameError)
+		soa, _ := dns.NewRR(". 3600 IN SOA a. b. 1 1 1 1 3600")
+		m.Ns = []dns.RR{soa}
+		return m, nil
+	}}
+	sn := &fixed{fn: aReply("10.0.0.9")}
+	r := New([]string{"selfnet"}, sn, up)
+	req := new(dns.Msg)
+	req.SetQuestion("site.newend.", dns.TypeA)
+	if got := r.Resolve(context.Background(), req); got.Rcode != dns.RcodeNameError {
+		t.Fatalf("before: rcode %d", got.Rcode)
+	}
+	r.SetNamespaces([]string{"selfnet", "newend"})
+	got := r.Resolve(context.Background(), req)
+	if got.Rcode != dns.RcodeSuccess || len(got.Answer) != 1 {
+		t.Fatalf("after the ending was added: %v", got)
 	}
 }

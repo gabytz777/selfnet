@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"flag"
@@ -60,6 +61,10 @@ func main() {
 		}
 		return tok
 	}
+
+	// Suspended, expired and transferred names lose their token in
+	// tokens.json; drop their running agents too.
+	go r.Enforce(context.Background(), 30*time.Second)
 
 	errc := make(chan error, 3)
 	if *agents != "" {

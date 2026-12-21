@@ -27,6 +27,7 @@ type Server struct {
 	// Publish rewrites zones and tokens after an admin decision.
 	Publish   func() error
 	adminSeen seen
+	ownerSeen seen
 }
 
 func (s *Server) Handler() http.Handler {
@@ -70,6 +71,11 @@ func (s *Server) api(w http.ResponseWriter, hr *http.Request) {
 	}
 	if err := req.Verify(); err != nil {
 		reply(w, 401, Response{Error: err.Error()})
+		return
+	}
+	// Requests that change something work once; status may be repeated.
+	if req.Kind != "status" && !s.ownerSeen.first(req.Sig) {
+		reply(w, 409, Response{Error: "this signed request was already used; send a new one"})
 		return
 	}
 	name, err := s.Store.Cfg.CheckName(req.Name)

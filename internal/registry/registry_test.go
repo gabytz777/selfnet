@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -259,5 +260,98 @@ func TestTransfer(t *testing.T) {
 	}
 	if err := s.Transfer("x.lige", kb, "t"); err == nil {
 		t.Fatal("transfer to the same key should fail")
+	}
+}
+
+func TestLogActionNames(t *testing.T) {
+	s := &Store{Cfg: Config{Dir: t.TempDir(), Namespaces: []string{"lige"}, MaxPending: 5, Term: time.Hour}}
+	owner := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	for _, step := range [][2]string{{"a.lige", "reject"}, {"b.lige", "approve"}, {"b.lige", "suspend"}, {"b.lige", "restore"}, {"b.lige", "delete"}} {
+		if _, ok := s.Get(step[0]); !ok {
+			if err := s.RequestWith(step[0], owner, "a site about cats", true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.Decide(step[0], step[1], ""); err != nil {
+			t.Fatal(step, err)
+		}
+	}
+	if err := s.RequestWith("c.lige", owner, "a site about cats", true); err != nil {
+		t.Fatal(err)
+	}
+	s.Decide("c.lige", "approve", "")
+	if err := s.Decide("c.lige", "static", ""); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(s.Cfg.Dir, "log.jsonl"))
+	for _, bad := range []string{"rejectd", "suspendd", "staticd"} {
+		if strings.Contains(string(b), bad) {
+			t.Errorf("log says %q", bad)
+		}
+	}
+	for _, good := range []string{`"rejected"`, `"suspended"`, `"made static"`, `"restored"`, `"deleted"`} {
+		if !strings.Contains(string(b), good) {
+			t.Errorf("log lacks %s", good)
+		}
+	}
+}
+
+func TestLogFailureIsReported(t *testing.T) {
+	dir := t.TempDir()
+	s := &Store{Cfg: Config{Dir: dir}}
+	if err := os.Mkdir(filepath.Join(dir, "log.jsonl"), 0o755); err != nil { // can't be opened as a file
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	s.logEvent(Event{Action: "approved", Name: "x.lige"})
+	if !strings.Contains(buf.String(), "lost: approved x.lige") {
+		t.Fatalf("failure not reported: %q", buf.String())
+	}
+}
+
+func TestOwnerRequestCannotBeReplayed(t *testing.T) {
+	s, hs, _ := setup(t)
+	_, owner, _ := ed25519.GenerateKey(rand.Reader)
+	post := func(r Request) (int, Response) {
+		b, _ := json.Marshal(r)
+		resp, err := http.Post(hs.URL+"/v1/request", "application/json", bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out Response
+		json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	claim := Request{Kind: "claim", Name: "mysite.lige"}
+	claim.Sign(owner)
+	if code, r := post(claim); code != 200 {
+		t.Fatal(r.Error)
+	}
+	s.Store.Decide("mysite.lige", "approve", "")
+
+	// The owner asks for dynamic, then changes their mind; replaying the
+	// first request must not undo that.
+	dyn := Request{Kind: "describe", Name: "mysite.lige", Purpose: "a chat server for friends", Dynamic: true}
+	dyn.Sign(owner)
+	if code, r := post(dyn); code != 200 {
+		t.Fatal(r.Error)
+	}
+	if code, _ := post(dyn); code != 409 {
+		t.Fatalf("replay accepted: %d", code)
+	}
+	dyn.Sig = dyn.Sig[:8] + "\n" + dyn.Sig[8:]
+	if code, _ := post(dyn); code == 200 {
+		t.Fatal("respelled replay accepted")
+	}
+	// Status is read-only and may be repeated.
+	st := Request{Kind: "status", Name: "mysite.lige"}
+	st.Sign(owner)
+	for i := 0; i < 2; i++ {
+		if code, r := post(st); code != 200 {
+			t.Fatalf("status %d: %d %s", i, code, r.Error)
+		}
 	}
 }

@@ -12,8 +12,11 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+
+	"selfnet/internal/trust"
 )
 
 const (
@@ -34,8 +37,44 @@ var commandLinks = []string{"/usr/local/bin/selfnet", "/usr/local/bin/selfnet-ho
 
 // State records what install changed, so uninstall removes exactly that.
 type State struct {
-	NSSDBs []string `json:"nss_dbs"` // sql:/path databases we added the root to
-	Owner  string   `json:"owner"`   // user whose browser stores we touched
+	NSSDBs []string `json:"nss_dbs,omitempty"` // older records: one user's sql:/path databases
+	Owner  string   `json:"owner,omitempty"`   // older records: that user
+	// Users maps each user whose browser stores we touched to those
+	// stores. Reinstalls add to it; nothing is forgotten until uninstall.
+	Users map[string][]string `json:"users,omitempty"`
+}
+
+// stores is every user's browser stores, old and new records alike.
+func (st State) stores() map[string][]string {
+	out := map[string][]string{}
+	for u, dbs := range st.Users {
+		out[u] = append(out[u], dbs...)
+	}
+	if st.Owner != "" {
+		out[st.Owner] = append(out[st.Owner], st.NSSDBs...)
+	}
+	for u, dbs := range out {
+		slices.Sort(dbs)
+		out[u] = slices.Compact(dbs)
+	}
+	return out
+}
+
+// add records that user's root was added to dbs, keeping earlier records.
+func (st *State) add(user string, dbs []string) {
+	all := st.stores()
+	all[user] = append(all[user], dbs...)
+	slices.Sort(all[user])
+	all[user] = slices.Compact(all[user])
+	st.Users, st.Owner, st.NSSDBs = all, "", nil
+}
+
+func loadState() State {
+	var st State
+	if b, err := os.ReadFile(statePath); err == nil {
+		_ = json.Unmarshal(b, &st)
+	}
+	return st
 }
 
 // Install copies the running binary, starts it as a service, routes only
@@ -52,6 +91,13 @@ then run this installer again`)
 	}
 	self, err := os.Executable()
 	if err != nil {
+		return err
+	}
+	// Record the install before changing anything, so that if a later
+	// step fails, "selfnet uninstall" still knows there is something to
+	// remove. It is rewritten with the browser stores at the end.
+	st := loadState() // a reinstall keeps what earlier installs touched
+	if err := saveState(st); err != nil {
 		return err
 	}
 	if err := copyFile(self, binPath, 0o755); err != nil {
@@ -151,26 +197,50 @@ WantedBy=timers.target
 	}
 
 	// Browser stores of the user who ran sudo.
-	st := State{}
 	if u, err := invokingUser(); err == nil {
-		st.Owner = u.Username
 		if _, err := exec.LookPath("certutil"); err != nil {
 			fmt.Fprintln(out, "[WARN] Browsers may not trust Selfnet sites: certutil is missing.")
 			fmt.Fprintln(out, "       Install it (Debian/Ubuntu: sudo apt install libnss3-tools, Arch: sudo pacman -S nss), then run: sudo selfnet repair")
 		} else {
-			tmp, _ := os.CreateTemp("", "selfnet-root-*.crt")
-			tmp.Write(rootPEM)
-			tmp.Close()
-			os.Chmod(tmp.Name(), 0o644)
-			defer os.Remove(tmp.Name())
-			for _, db := range nssDBs(u.HomeDir) {
-				if err := asUser(u, "certutil", "-d", db, "-A", "-t", "C,,", "-n", nick, "-i", tmp.Name()); err == nil {
-					st.NSSDBs = append(st.NSSDBs, db)
-					fmt.Fprintln(out, "[OK] Certificate trusted by", browserName(db))
+			if certFile, err := tempCert(rootPEM); err != nil {
+				fmt.Fprintln(out, "[WARN] Browsers may not trust Selfnet sites:", err)
+			} else {
+				defer os.Remove(certFile)
+				var added []string
+				for _, db := range nssDBs(u.HomeDir) {
+					if err := asUser(u, "certutil", "-d", db, "-A", "-t", "C,,", "-n", nick, "-i", certFile); err == nil {
+						added = append(added, db)
+						fmt.Fprintln(out, "[OK] Certificate trusted by", browserName(db))
+					}
 				}
+				st.add(u.Username, added)
 			}
 		}
 	}
+	return saveState(st)
+}
+
+// tempCert writes the root to a file the browser user can read.
+func tempCert(rootPEM []byte) (string, error) {
+	tmp, err := os.CreateTemp("", "selfnet-root-*.crt")
+	if err != nil {
+		return "", err
+	}
+	_, err = tmp.Write(rootPEM)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(tmp.Name(), 0o644)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+		return "", err
+	}
+	return tmp.Name(), nil
+}
+
+func saveState(st State) error {
 	b, _ := json.MarshalIndent(st, "", "  ")
 	return writeFile(statePath, string(b), 0o600)
 }
@@ -180,10 +250,7 @@ func Uninstall(out io.Writer) error {
 	if os.Geteuid() != 0 {
 		return errors.New("run with sudo")
 	}
-	var st State
-	if b, err := os.ReadFile(statePath); err == nil {
-		_ = json.Unmarshal(b, &st)
-	}
+	st := loadState()
 	_ = run("systemctl", "disable", "--now", "selfnet-dns-sync.timer")
 	_ = run("systemctl", "disable", "--now", "selfnet-resolver")
 	for _, p := range append([]string{dropInPath, unitPath, syncUnit, syncTimer, binPath, statePath, desktop}, commandLinks...) {
@@ -200,9 +267,11 @@ func Uninstall(out io.Writer) error {
 	if os.Remove(archCAPath) == nil {
 		_ = run("update-ca-trust")
 	}
-	if u, err := user.Lookup(st.Owner); err == nil {
-		for _, db := range st.NSSDBs {
-			_ = asUser(u, "certutil", "-d", db, "-D", "-n", nick)
+	for name, dbs := range st.stores() {
+		if u, err := user.Lookup(name); err == nil {
+			for _, db := range dbs {
+				_ = asUser(u, "certutil", "-d", db, "-D", "-n", nick)
+			}
 		}
 	}
 	fmt.Fprintln(out, "[OK] Certificate removed from the system and browsers")
@@ -283,18 +352,35 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	return os.Rename(tmp, dst)
 }
 
-// Installed reports whether Selfnet is installed.
+// Installed reports whether Selfnet is installed, even partly (an
+// install that failed halfway, or one from before the install record).
+// The Arch package's files (/usr/bin, /usr/lib/systemd) don't count.
 func Installed() bool {
-	_, err := os.Stat(statePath)
-	return err == nil
+	for _, p := range []string{statePath, unitPath, binPath} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// dropIn is the systemd-resolved snippet routing namespaces to the
+// resolver. Only well-formed Selfnet endings get in: this file is written
+// as root, so a hostile list must never add lines (DNS=...) or route
+// "~." or a real ending such as .com.
+func dropIn(namespaces []string) (string, error) {
+	clean := trust.CleanEndings(namespaces)
+	if len(clean) == 0 {
+		return "", errors.New("no valid endings")
+	}
+	return fmt.Sprintf("[Resolve]\nDNS=%s\nDomains= ~%s\n", listenAddr, strings.Join(clean, " ~")), nil
 }
 
 func writeDropIn(namespaces []string) (changed bool, err error) {
-	domains := ""
-	for _, ns := range namespaces {
-		domains += " ~" + ns
+	want, err := dropIn(namespaces)
+	if err != nil {
+		return false, err
 	}
-	want := fmt.Sprintf("[Resolve]\nDNS=%s\nDomains=%s\n", listenAddr, domains)
 	if cur, err := os.ReadFile(dropInPath); err == nil && string(cur) == want {
 		return false, nil
 	}
@@ -311,7 +397,7 @@ func SyncDNS(namespaces []string, out io.Writer) error {
 	if err != nil || !changed {
 		return err
 	}
-	fmt.Fprintln(out, "routing", strings.Join(namespaces, " "))
+	fmt.Fprintln(out, "routing", strings.Join(trust.CleanEndings(namespaces), " "))
 	return run("systemctl", "try-reload-or-restart", "systemd-resolved")
 }
 

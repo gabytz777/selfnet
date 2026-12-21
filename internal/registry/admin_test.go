@@ -54,9 +54,15 @@ func TestAdminWeb(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code, r := adminCall(t, hs.URL, signed("list", "", ""))
+	listReq := signed("list", "", "")
+	code, r := adminCall(t, hs.URL, listReq)
 	if code != 200 || len(r["waiting"].([]any)) != 1 {
 		t.Fatalf("list: %d %v", code, r)
+	}
+	// The base64 decoder skips newlines; a respelled signature is still a replay.
+	listReq.Sig = listReq.Sig[:10] + "\n" + listReq.Sig[10:]
+	if code, _ := adminCall(t, hs.URL, listReq); code != 404 {
+		t.Fatalf("respelled replay: got %d, want 404", code)
 	}
 
 	// A tampered note breaks the signature.

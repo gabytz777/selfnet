@@ -6,6 +6,7 @@ import (
 	"context"
 	"log"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -43,21 +44,22 @@ func (r *Resolver) SetEnabled(on bool) { r.enabled.Store(on) }
 func (r *Resolver) Enabled() bool      { return r.enabled.Load() }
 
 // SetNamespaces replaces the endings routed to Selfnet (e.g. after
-// fetching the registry's list). Real internet endings are always dropped,
-// so a hostile list can never take over .com.
+// fetching the registry's list). Real internet endings and anything that
+// isn't a plain DNS label are always dropped, so a hostile list can never
+// take over .com or smuggle text into the OS DNS configuration.
 func (r *Resolver) SetNamespaces(list []string) {
-	seen := map[string]bool{}
 	var out []string
-	for _, n := range list {
-		n = strings.ToLower(strings.Trim(strings.TrimSpace(n), "."))
-		if n == "" || strings.Contains(n, ".") || seen[n] || trust.IsReal(n) {
-			continue
-		}
-		seen[n] = true
+	for _, n := range trust.CleanEndings(list) {
 		out = append(out, dns.Fqdn(n))
 	}
 	sort.Strings(out)
-	r.ns.Store(&out)
+	old := r.ns.Swap(&out)
+	// Cached answers came from whichever side the routing chose at the
+	// time: a new ending would keep the old internet's NXDOMAIN, and a
+	// dropped one would keep Selfnet answers. Start over when it changes.
+	if old != nil && !slices.Equal(*old, out) && r.Cache != nil {
+		r.Cache.Flush()
+	}
 }
 
 // Namespaces returns the routed endings without dots, e.g. ["lige", "selfnet"].
@@ -89,6 +91,14 @@ func (r *Resolver) NamespaceOf(name string) string {
 
 func (r *Resolver) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	resp := r.Resolve(context.Background(), req)
+	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
+		// Fit the client's UDP buffer; TC tells it to retry over TCP.
+		size := dns.MinMsgSize
+		if o := req.IsEdns0(); o != nil && int(o.UDPSize()) > size {
+			size = int(o.UDPSize())
+		}
+		resp.Truncate(size)
+	}
 	if err := w.WriteMsg(resp); err != nil {
 		log.Printf("write response: %v", err)
 	}

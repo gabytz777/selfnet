@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -18,6 +19,8 @@ import (
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
+
+	"selfnet/internal/trust"
 )
 
 const (
@@ -43,6 +46,17 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 	}
 	self, err := os.Executable()
 	if err != nil {
+		return err
+	}
+	// Record the install before changing anything, so that if a later
+	// step fails, uninstall still removes what was done (the certificate
+	// serial is known up front).
+	serial, _ := certSerial(rootPEM)
+	if err := os.MkdirAll(filepath.Dir(statePath()), 0o755); err != nil {
+		return err
+	}
+	b, _ := json.Marshal(winState{CertSerial: serial})
+	if err := os.WriteFile(statePath(), b, 0o600); err != nil {
 		return err
 	}
 	dir := installDir()
@@ -72,21 +86,36 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 		return err
 	}
 	defer m.Disconnect()
-	if s, err := m.OpenService(ServiceName); err == nil {
-		s.Delete()
-		s.Close()
-		time.Sleep(time.Second)
-	}
-	s, err := m.CreateService(ServiceName, exe, mgr.Config{
+	// Reuse an existing service rather than deleting and recreating it:
+	// a deleted service lingers "marked for deletion" while anything (the
+	// Services window, Task Manager) holds it open, and creating it again
+	// would fail and leave no service at all.
+	cfg := mgr.Config{
 		DisplayName: "Selfnet Resolver",
 		Description: "Resolves .selfnet domains through Selfnet; all other DNS is untouched.",
 		StartType:   mgr.StartAutomatic,
-	}, "run", "-listen", "127.0.0.1:53")
-	if err != nil {
-		return fmt.Errorf("create service: %w", err)
+	}
+	args := []string{"run", "-listen", "127.0.0.1:53"}
+	s, err := m.OpenService(ServiceName)
+	if err == nil {
+		cur, err := s.Config()
+		if err == nil {
+			cur.DisplayName, cur.Description, cur.StartType = cfg.DisplayName, cfg.Description, cfg.StartType
+			cur.BinaryPathName = syscall.EscapeArg(exe) + " " + strings.Join(args, " ")
+			err = s.UpdateConfig(cur)
+		}
+		if err != nil {
+			s.Close()
+			return fmt.Errorf("update service: %w", err)
+		}
+	} else {
+		s, err = m.CreateService(ServiceName, exe, cfg, args...)
+		if err != nil {
+			return fmt.Errorf("create service: %w", err)
+		}
 	}
 	_ = s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: 5 * time.Second}}, 60)
-	if err := s.Start(); err != nil {
+	if err := s.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
 		s.Close()
 		return fmt.Errorf("start service: %w", err)
 	}
@@ -110,7 +139,6 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 	if err := run("certutil", "-f", "-addstore", "Root", tmp.Name()); err != nil {
 		return fmt.Errorf("trust root: %w", err)
 	}
-	serial, _ := certSerial(rootPEM)
 	fmt.Fprintln(out, "[OK] Certificate trusted by Windows and your browsers")
 
 	// Settings → Apps entry.
@@ -124,10 +152,7 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 		k.SetDWordValue("NoRepair", 1)
 		k.Close()
 	}
-
-	os.MkdirAll(filepath.Dir(statePath()), 0o755)
-	b, _ := json.Marshal(winState{CertSerial: serial})
-	return os.WriteFile(statePath(), b, 0o600)
+	return nil
 }
 
 // Uninstall removes the service, NRPT rules, root certificate and files.
@@ -225,18 +250,26 @@ func copyFile(src, dst string) error {
 	return err
 }
 
-// Installed reports whether Selfnet is installed.
+// Installed reports whether Selfnet is installed, even partly (an
+// install that failed halfway).
 func Installed() bool {
-	_, err := os.Stat(statePath())
-	return err == nil
+	for _, p := range []string{statePath(), filepath.Join(installDir(), "selfnet-resolver.exe")} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // SyncDNS makes the Selfnet NRPT rules match exactly these endings.
 // The service runs as LocalSystem, so it calls this itself when the
 // registry announces new endings.
 func SyncDNS(namespaces []string, out io.Writer) error {
+	// Endings are pasted into a script run as LocalSystem: only strict
+	// labels (no quotes, spaces or dots) may get in.
+	namespaces = trust.CleanEndings(namespaces)
 	if len(namespaces) == 0 {
-		return errors.New("no endings")
+		return errors.New("no valid endings")
 	}
 	var want []string
 	for _, ns := range namespaces {

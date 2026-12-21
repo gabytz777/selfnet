@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -183,11 +184,17 @@ func (s *Store) logEvent(e Event) {
 	e.Time = time.Now().UTC()
 	f, err := os.OpenFile(s.path("log.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
+		log.Printf("registry: public log: %v (lost: %s %s)", err, e.Action, e.Name)
 		return
 	}
-	defer f.Close()
 	b, _ := json.Marshal(e)
-	f.Write(append(b, '\n'))
+	_, err = f.Write(append(b, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		log.Printf("registry: public log: %v (lost: %s %s)", err, e.Action, e.Name)
+	}
 }
 
 func short(key string) string {
@@ -288,6 +295,12 @@ func (s *Store) List(only Status) []Domain {
 	return out
 }
 
+// pastTense names each admin action in the public log.
+var pastTense = map[string]string{
+	"approve": "approved", "reject": "rejected", "suspend": "suspended",
+	"restore": "restored", "static": "made static", "delete": "deleted",
+}
+
 // Decide is an admin action: approve, reject, suspend, restore or delete.
 func (s *Store) Decide(name, action, note string) error {
 	return s.DecideBy(name, action, note, "admin")
@@ -351,7 +364,7 @@ func (s *Store) DecideBy(name, action, note, by string) error {
 		return nil
 	})
 	if err == nil {
-		s.logEvent(Event{Action: action + "d", Name: name, By: by, Detail: note})
+		s.logEvent(Event{Action: pastTense[action], Name: name, By: by, Detail: note})
 	}
 	return err
 }

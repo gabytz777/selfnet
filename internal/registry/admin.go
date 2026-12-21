@@ -53,7 +53,10 @@ func (r *AdminRequest) verify() error {
 		return errors.New("bad public key")
 	}
 	sig, err := base64.StdEncoding.DecodeString(r.Sig)
-	if err != nil {
+	// Only the canonical encoding: the decoder skips newlines, so another
+	// spelling of the same signature would get past the replay check.
+	if err != nil || base64.StdEncoding.EncodeToString(sig) != r.Sig ||
+		base64.StdEncoding.EncodeToString(pub) != r.PubKey {
 		return errors.New("bad signature")
 	}
 	if d := time.Since(time.Unix(r.TS, 0)); d > 2*time.Minute || d < -2*time.Minute {
@@ -140,10 +143,14 @@ func (s *Store) RemoveAdmin(pub string) error {
 }
 
 // seen remembers recent admin signatures so none can be replayed.
+// Entries must outlive the whole timestamp window (±5 minutes for owner
+// requests, ±2 for admin ones).
 type seen struct {
 	mu sync.Mutex
 	m  map[string]time.Time
 }
+
+const seenFor = 11 * time.Minute
 
 func (s *seen) first(sig string) bool {
 	s.mu.Lock()
@@ -152,7 +159,7 @@ func (s *seen) first(sig string) bool {
 		s.m = map[string]time.Time{}
 	}
 	for k, t := range s.m {
-		if time.Since(t) > 5*time.Minute {
+		if time.Since(t) > seenFor {
 			delete(s.m, k)
 		}
 	}

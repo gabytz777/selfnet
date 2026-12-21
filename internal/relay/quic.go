@@ -24,7 +24,11 @@ const ALPN = "selfnet-relay/1"
 
 // QUICConfig keeps tunnels alive through NAT and UDP tunnel services.
 func QUICConfig() *quic.Config {
-	return &quic.Config{KeepAlivePeriod: 5 * time.Second, MaxIdleTimeout: 20 * time.Second}
+	// One QUIC connection carries every browser connection of a machine
+	// (or every visitor of a site), so allow far more than the default 100
+	// streams at once.
+	return &quic.Config{KeepAlivePeriod: 5 * time.Second, MaxIdleTimeout: 20 * time.Second,
+		MaxIncomingStreams: 4096}
 }
 
 // Each QUIC stream starts with "<name>\n" and then carries raw bytes
@@ -67,6 +71,7 @@ func (q quicBackend) Open() (io.ReadWriteCloser, error) {
 	return q.c.OpenStreamSync(ctx)
 }
 func (q quicBackend) IsClosed() bool { return q.c.Context().Err() != nil }
+func (q quicBackend) Close() error   { return q.c.CloseWithError(0, "token revoked") }
 
 // handleQUICAgent: the control stream stays open for the agent's lifetime.
 func (r *Relay) handleQUICAgent(c *quic.Conn, st *quic.Stream, hello string) {
@@ -83,7 +88,7 @@ func (r *Relay) handleQUICAgent(c *quic.Conn, st *quic.Stream, hello string) {
 	}
 	fmt.Fprint(st, "OK\n")
 	b := quicBackend{c}
-	r.claim(h.Names, b)
+	r.claim(h.Names, h.Token, b)
 	log.Printf("quic agent %s serving %v", c.RemoteAddr(), h.Names)
 	_, _ = io.Copy(io.Discard, st) // returns when the agent goes away
 	<-c.Context().Done()
@@ -146,10 +151,18 @@ func (r *Relay) handleQUICStream(c *quic.Conn, st *quic.Stream, local map[string
 type Forwarder struct {
 	Addr string      // relay QUIC address, host:port
 	TLS  *tls.Config // trusts only the Selfnet root
+	// StreamTimeout bounds waiting for a free stream (default 10s).
+	StreamTimeout time.Duration
 
-	mu   sync.Mutex
-	conn *quic.Conn
+	mu       sync.Mutex
+	conn     *quic.Conn
+	failedAt time.Time // last failed dial, so waiters don't each redial
+	failErr  error
 }
+
+// dialBackoff: after a failed dial, connections arriving within this
+// window fail at once instead of queueing up behind another 10s dial.
+const dialBackoff = 2 * time.Second
 
 func (f *Forwarder) getConn(ctx context.Context) (*quic.Conn, error) {
 	f.mu.Lock()
@@ -157,34 +170,48 @@ func (f *Forwarder) getConn(ctx context.Context) (*quic.Conn, error) {
 	if f.conn != nil && f.conn.Context().Err() == nil {
 		return f.conn, nil
 	}
+	if f.failErr != nil && time.Since(f.failedAt) < dialBackoff {
+		return nil, f.failErr
+	}
 	cfg := f.TLS.Clone()
 	cfg.NextProtos = []string{ALPN}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	c, err := quic.DialAddr(ctx, f.Addr, cfg, QUICConfig())
 	if err != nil {
-		return nil, fmt.Errorf("relay %s: %w", f.Addr, err)
+		f.failedAt, f.failErr = time.Now(), fmt.Errorf("relay %s: %w", f.Addr, err)
+		return nil, f.failErr
 	}
-	f.conn = c
+	f.conn, f.failErr = c, nil
 	return c, nil
 }
 
-// open starts a stream for name, reconnecting once if the old connection died.
+// open starts a stream for name, reconnecting once if the old connection
+// died. A connection that is alive is never closed here: it carries every
+// other browser connection too.
 func (f *Forwarder) open(name string) (*quic.Stream, error) {
+	timeout := f.StreamTimeout
+	if timeout == 0 {
+		timeout = 10 * time.Second
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		c, err := f.getConn(context.Background())
 		if err != nil {
 			return nil, err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		st, err := c.OpenStreamSync(ctx)
 		cancel()
 		if err == nil {
 			if _, err = fmt.Fprintf(st, "%s\n", name); err == nil {
 				return st, nil
 			}
+			st.CancelRead(1)
+			st.CancelWrite(1)
 		}
-		_ = c.CloseWithError(0, "reconnect")
+		if c.Context().Err() == nil {
+			return nil, fmt.Errorf("tunnel stream for %s: %w", name, err)
+		}
 	}
 	return nil, errors.New("could not open tunnel stream")
 }

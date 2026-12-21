@@ -49,7 +49,10 @@ func (r *Request) Verify() error {
 		return errors.New("bad public key")
 	}
 	sig, err := base64.StdEncoding.DecodeString(r.Sig)
-	if err != nil {
+	// Only the canonical encoding, so one signature has one spelling and
+	// the replay check can't be dodged (the decoder skips newlines).
+	if err != nil || base64.StdEncoding.EncodeToString(sig) != r.Sig ||
+		base64.StdEncoding.EncodeToString(pub) != r.PubKey {
 		return errors.New("bad signature")
 	}
 	if d := time.Since(time.Unix(r.TS, 0)); d > 5*time.Minute || d < -5*time.Minute {

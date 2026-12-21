@@ -88,3 +88,45 @@ func TestAgentOverQUIC(t *testing.T) {
 		t.Fatal("bad token registered")
 	}
 }
+
+// When no stream is free, the one connection that waits gives up; the
+// shared QUIC connection (and everyone else's streams on it) must survive.
+func TestStreamTimeoutKeepsSharedConnection(t *testing.T) {
+	_, _, issue := testPKI(t)
+	qc := &tls.Config{Certificates: []tls.Certificate{issue("relay.selfnet")}, NextProtos: []string{ALPN}}
+	cfg := QUICConfig()
+	cfg.MaxIncomingStreams = 1
+	ql, err := quic.ListenAddr("127.0.0.1:0", qc, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ql.Close() })
+	go func() {
+		c, err := ql.Accept(context.Background())
+		if err != nil {
+			return
+		}
+		for {
+			st, err := c.AcceptStream(context.Background())
+			if err != nil {
+				return
+			}
+			go io.Copy(io.Discard, st) // holds the only stream open
+		}
+	}()
+	f := &Forwarder{Addr: ql.Addr().String(), StreamTimeout: 300 * time.Millisecond,
+		TLS: &tls.Config{InsecureSkipVerify: true}}
+	first, err := f.open("a.selfnet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.open("b.selfnet"); err == nil {
+		t.Fatal("second stream opened past the limit")
+	}
+	if f.conn.Context().Err() != nil {
+		t.Fatal("a stream timeout closed the shared connection")
+	}
+	if _, err := first.Write([]byte("still alive")); err != nil {
+		t.Fatalf("first stream broken: %v", err)
+	}
+}
