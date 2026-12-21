@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -164,4 +165,35 @@ func TestRelayCannotImpersonate(t *testing.T) {
 	if _, err := e.get("demo.selfnet"); err == nil || !strings.Contains(err.Error(), "certificate") {
 		t.Fatalf("expected certificate error, got %v", err)
 	}
+}
+
+// A transfer replaces the token: the old owner's agent must be cut off and
+// the new owner must be able to take over the name.
+func TestRevokedTokenDisconnectsAgent(t *testing.T) {
+	e := startRelay(t)
+	var mu sync.Mutex
+	tokens := map[string][]string{"tok-a": {"demo.selfnet"}}
+	e.relay.TokensFn = func() map[string][]string {
+		mu.Lock()
+		defer mu.Unlock()
+		return tokens
+	}
+	e.startAgent(t, "tok-a", "demo.selfnet", e.startSite(t, "demo.selfnet", "old owner"))
+	waitFor(t, e, "demo.selfnet")
+
+	mu.Lock()
+	tokens = map[string][]string{"tok-new": {"demo.selfnet"}}
+	mu.Unlock()
+	e.relay.recheck()
+	if e.relay.lookup("demo.selfnet") != nil {
+		t.Fatal("revoked agent still serves the name")
+	}
+	e.startAgent(t, "tok-new", "demo.selfnet", e.startSite(t, "demo.selfnet", "new owner"))
+	for i := 0; i < 50; i++ {
+		if body, _ := e.get("demo.selfnet"); body == "new owner" {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("new owner never took over the name")
 }

@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bufio"
+	"context"
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
@@ -27,6 +28,7 @@ type Hello struct {
 type backend interface {
 	Open() (io.ReadWriteCloser, error)
 	IsClosed() bool
+	Close() error
 }
 
 type yamuxBackend struct{ *yamux.Session }
@@ -44,10 +46,11 @@ type Relay struct {
 
 	mu       sync.Mutex
 	sessions map[string]backend // lower-case name -> agent
+	tokenOf  map[string]string  // lower-case name -> token it logged in with
 }
 
 func New(tokens map[string][]string) *Relay {
-	return &Relay{Tokens: tokens, sessions: map[string]backend{}}
+	return &Relay{Tokens: tokens, sessions: map[string]backend{}, tokenOf: map[string]string{}}
 }
 
 func (r *Relay) tokens() map[string][]string {
@@ -75,8 +78,10 @@ func (r *Relay) ServeAgents(l net.Listener) error {
 	}
 }
 
-func (r *Relay) authorize(h Hello) error {
-	for tok, allowed := range r.tokens() {
+func (r *Relay) authorize(h Hello) error { return authorizeWith(r.tokens(), h) }
+
+func authorizeWith(tokens map[string][]string, h Hello) error {
+	for tok, allowed := range tokens {
 		if subtle.ConstantTimeCompare([]byte(tok), []byte(h.Token)) != 1 {
 			continue
 		}
@@ -126,7 +131,7 @@ func (r *Relay) handleAgent(c net.Conn) {
 		return
 	}
 	b := yamuxBackend{sess}
-	r.claim(h.Names, b)
+	r.claim(h.Names, h.Token, b)
 	log.Printf("agent %s serving %v", c.RemoteAddr(), h.Names)
 	<-sess.CloseChan()
 	r.release(h.Names, b)
@@ -141,12 +146,12 @@ func (r *Relay) login(h Hello) error {
 	if err := r.authorize(h); err != nil {
 		return err
 	}
-	return r.claim(h.Names, nil)
+	return r.claim(h.Names, h.Token, nil)
 }
 
 // claim reserves names. With sess == nil it only checks availability and
 // marks them pending; a second call stores the live session.
-func (r *Relay) claim(names []string, sess backend) error {
+func (r *Relay) claim(names []string, token string, sess backend) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if sess == nil {
@@ -158,16 +163,62 @@ func (r *Relay) claim(names []string, sess backend) error {
 	}
 	for _, n := range names {
 		r.sessions[normalize(n)] = sess
+		r.tokenOf[normalize(n)] = token
 	}
 	return nil
+}
+
+// Enforce re-checks live agents against the current tokens every interval
+// until ctx ends, so a name that is suspended, expires or is transferred
+// (its token replaced) stops being served, and the new owner can connect.
+func (r *Relay) Enforce(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			r.recheck()
+		}
+	}
+}
+
+// recheck drops every live agent whose token no longer covers its names.
+func (r *Relay) recheck() {
+	tokens := r.tokens()
+	r.mu.Lock()
+	var drop []backend
+	for n, sess := range r.sessions {
+		if sess == nil {
+			continue // still logging in; login checked the token just now
+		}
+		if authorizeWith(tokens, Hello{Token: r.tokenOf[n], Names: []string{n}}) != nil {
+			drop = append(drop, sess)
+		}
+	}
+	for _, sess := range drop {
+		for n, s := range r.sessions {
+			if s == sess {
+				delete(r.sessions, n)
+				delete(r.tokenOf, n)
+			}
+		}
+	}
+	r.mu.Unlock()
+	for _, sess := range drop {
+		log.Printf("relay: token revoked; disconnecting agent")
+		_ = sess.Close()
+	}
 }
 
 func (r *Relay) release(names []string, sess backend) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, n := range names {
-		if r.sessions[normalize(n)] == sess {
+		if s, ok := r.sessions[normalize(n)]; ok && s == sess {
 			delete(r.sessions, normalize(n))
+			delete(r.tokenOf, normalize(n))
 		}
 	}
 }

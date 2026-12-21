@@ -67,6 +67,7 @@ func (q quicBackend) Open() (io.ReadWriteCloser, error) {
 	return q.c.OpenStreamSync(ctx)
 }
 func (q quicBackend) IsClosed() bool { return q.c.Context().Err() != nil }
+func (q quicBackend) Close() error   { return q.c.CloseWithError(0, "token revoked") }
 
 // handleQUICAgent: the control stream stays open for the agent's lifetime.
 func (r *Relay) handleQUICAgent(c *quic.Conn, st *quic.Stream, hello string) {
@@ -83,7 +84,7 @@ func (r *Relay) handleQUICAgent(c *quic.Conn, st *quic.Stream, hello string) {
 	}
 	fmt.Fprint(st, "OK\n")
 	b := quicBackend{c}
-	r.claim(h.Names, b)
+	r.claim(h.Names, h.Token, b)
 	log.Printf("quic agent %s serving %v", c.RemoteAddr(), h.Names)
 	_, _ = io.Copy(io.Discard, st) // returns when the agent goes away
 	<-c.Context().Done()
