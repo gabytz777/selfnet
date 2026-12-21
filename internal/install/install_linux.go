@@ -97,7 +97,8 @@ WantedBy=timers.target
 	}
 	for _, args := range [][]string{
 		{"systemctl", "daemon-reload"},
-		{"systemctl", "enable", "--now", "selfnet-resolver"},
+		{"systemctl", "enable", "selfnet-resolver"},
+		{"systemctl", "restart", "selfnet-resolver"},
 		{"systemctl", "enable", "--now", "selfnet-dns-sync.timer"},
 		{"systemctl", "restart", "systemd-resolved"},
 	} {
