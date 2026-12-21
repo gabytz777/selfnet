@@ -145,7 +145,13 @@ async function start() {
   const h = location.hash;
   if (h.startsWith("#key=")) {
     history.replaceState(null, "", "/");
-    try { localStorage.setItem(STORE, (await fromSeed(h.slice(5))).seed); } catch {}
+    try {
+      // Anyone can send a link: never silently replace a key saved here.
+      const k = await fromSeed(h.slice(5)), cur = localStorage.getItem(STORE);
+      if (!cur || cur === k.seed || confirm("This link signs in with a different admin key than the one saved in this browser. Replace it? Without a backup (admin.key), the current key is lost.")) {
+        localStorage.setItem(STORE, k.seed);
+      }
+    } catch {}
   } else if (h === "#import") {
     unlock(); $("import").hidden = false;
   }
