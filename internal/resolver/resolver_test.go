@@ -253,3 +253,34 @@ func TestSetNamespacesDropsUnsafeEndings(t *testing.T) {
 		t.Fatalf("got %s", got)
 	}
 }
+
+type udpWriter struct {
+	recorder
+}
+
+func (udpWriter) RemoteAddr() net.Addr { return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5000} }
+
+func TestLargeUDPAnswerIsTruncated(t *testing.T) {
+	big := &fixed{fn: func(req *dns.Msg) (*dns.Msg, error) {
+		m := new(dns.Msg)
+		m.SetReply(req)
+		for i := 0; i < 60; i++ {
+			rr, _ := dns.NewRR(req.Question[0].Name + " 60 IN TXT \"" + strings.Repeat("x", 100) + "\"")
+			m.Answer = append(m.Answer, rr)
+		}
+		return m, nil
+	}}
+	r := New([]string{"selfnet"}, big, big)
+	req := new(dns.Msg)
+	req.SetQuestion("big.example.", dns.TypeTXT)
+	w := &udpWriter{}
+	r.ServeDNS(w, req)
+	b, _ := w.msg.Pack()
+	if !w.msg.Truncated || len(b) > dns.MinMsgSize {
+		t.Fatalf("tc=%v size=%d", w.msg.Truncated, len(b))
+	}
+	// The cached copy stays whole for TCP clients.
+	if full := r.Resolve(context.Background(), req); full.Truncated || len(full.Answer) != 60 {
+		t.Fatalf("cache damaged: tc=%v answers=%d", full.Truncated, len(full.Answer))
+	}
+}

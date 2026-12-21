@@ -84,6 +84,14 @@ func (r *Resolver) NamespaceOf(name string) string {
 
 func (r *Resolver) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	resp := r.Resolve(context.Background(), req)
+	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
+		// Fit the client's UDP buffer; TC tells it to retry over TCP.
+		size := dns.MinMsgSize
+		if o := req.IsEdns0(); o != nil && int(o.UDPSize()) > size {
+			size = int(o.UDPSize())
+		}
+		resp.Truncate(size)
+	}
 	if err := w.WriteMsg(resp); err != nil {
 		log.Printf("write response: %v", err)
 	}
