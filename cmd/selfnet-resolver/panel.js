@@ -22,6 +22,7 @@ function render(s) {
   } else {
     $("conn").textContent = s.sync_error ? "Can't reach the Selfnet relay: " + s.sync_error : "Connecting…";
   }
+  $("update").hidden = !s.update; $("newver").textContent = s.update || "";
   $("endings").replaceChildren(...s.namespaces.map((n) => Object.assign(document.createElement("span"), { className: "tag", textContent: "." + n })));
 }
 

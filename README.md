@@ -12,15 +12,34 @@ Selfnet gives websites addresses like `https://mysite.selfnet` or `https://mysit
 
 ## Install the resolver
 
-Get the file for your device from **[Releases](../../releases)**. The resolver is the only thing a visitor needs.
+The resolver is the only thing a visitor needs.
 
-| Device | File | How |
-|---|---|---|
-| **Windows 10/11** | `SelfnetSetup.exe` | Double-click and accept the admin prompt. Remove it from Settings → Apps. |
-| **Linux** (systemd-resolved) | `selfnet-resolver-linux-amd64` / `-arm64` | `sudo apt install libnss3-tools` then `sudo ./selfnet-resolver-linux-amd64 install`. Remove with `sudo selfnet-resolver uninstall`. |
-| **Arch Linux** | `selfnet-resolver-*-x86_64.pkg.tar.zst` (or `-aarch64`) | `sudo pacman -U selfnet-resolver-*.pkg.tar.zst`. Remove with `sudo pacman -R selfnet-resolver`. Needs systemd-resolved. |
+### Linux
 
-Then open **https://registry.selfnet** to see every registered site. The installer also adds **Selfnet** to your Start or app menu (a control panel with an on/off switch, connection status and endings, at http://127.0.0.1:5380) and the `selfnet` command to your PATH.
+```bash
+curl -fsSL https://raw.githubusercontent.com/gabytz777/selfnet/main/install.sh | sh
+```
+
+It downloads the right build for your computer, checks it against the release's checksums, shows what it will change and asks before doing anything. It then asks for your password once. Needs systemd-resolved (Ubuntu, Fedora and most desktops have it; on Arch, enable it first). For browsers to trust Selfnet sites, `certutil` should be installed (`libnss3-tools` on Debian/Ubuntu, `nss` on Arch).
+
+### Windows 10/11
+
+Download `SelfnetSetup.exe` from **[Releases](../../releases)** and double-click it.
+
+### Arch Linux package
+
+`selfnet-resolver-*-x86_64.pkg.tar.zst` (or `-aarch64`) from Releases: `sudo pacman -U selfnet-resolver-*.pkg.tar.zst`.
+
+### After installing
+
+Restart your browser and open **https://registry.selfnet** to see every registered site. You also get **Selfnet** in your Start or app menu (a control panel with an on/off switch, connection status and endings) and the `selfnet` command:
+
+```bash
+selfnet help        # everything it can do
+selfnet update      # install the latest version (Selfnet also tells you when one is out)
+selfnet repair      # check the installation and fix what's broken
+selfnet uninstall   # remove it completely; your DNS goes back to normal
+```
 
 What the installer changes, and nothing else:
 - a background service

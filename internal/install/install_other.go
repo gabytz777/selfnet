@@ -18,4 +18,8 @@ func Uninstall(out io.Writer) error {
 
 func Installed() bool { return false }
 
+func Removes() []string { return nil }
+
+func Health() []Check { return nil }
+
 func SyncDNS(namespaces []string, out io.Writer) error { return nil }

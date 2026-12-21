@@ -73,7 +73,9 @@ Exec=xdg-open http://127.0.0.1:5380/
 Icon=network-workgroup
 Categories=Network;
 `, 0o644)
-	fmt.Fprintln(out, "✓ selfnet command installed (try: selfnet help), Selfnet in your app menu")
+	fmt.Fprintln(out, "[OK] Program")
+	fmt.Fprintln(out, "[OK] 'selfnet' command on your PATH")
+	fmt.Fprintln(out, "[OK] App menu entry")
 	unit := fmt.Sprintf(`[Unit]
 Description=Selfnet Resolver
 After=network-online.target
@@ -133,18 +135,19 @@ WantedBy=timers.target
 			return err
 		}
 	}
-	fmt.Fprintln(out, "✓ resolver service running, *."+namespaces[0]+" routed to it")
+	fmt.Fprintln(out, "[OK] Resolver service")
+	fmt.Fprintln(out, "[OK] DNS routing for ."+strings.Join(namespaces, " .")+" (every other site is untouched)")
 
 	// System store (curl, most CLI tools).
 	if _, err := exec.LookPath("update-ca-trust"); err == nil {
 		// p11-kit (Arch): NSS uses the same store, so Chromium and Firefox
 		// trust it too.
 		if writeFile(archCAPath, string(rootPEM), 0o644) == nil && run("update-ca-trust") == nil {
-			fmt.Fprintln(out, "✓ root trusted in system store (p11-kit)")
+			fmt.Fprintln(out, "[OK] Certificate trusted by the system and browsers")
 		}
 	} else if err := os.WriteFile(sysCAPath, rootPEM, 0o644); err == nil {
 		_ = run("update-ca-certificates")
-		fmt.Fprintln(out, "✓ root trusted in system store")
+		fmt.Fprintln(out, "[OK] Certificate trusted by the system")
 	}
 
 	// Browser stores of the user who ran sudo.
@@ -152,7 +155,8 @@ WantedBy=timers.target
 	if u, err := invokingUser(); err == nil {
 		st.Owner = u.Username
 		if _, err := exec.LookPath("certutil"); err != nil {
-			fmt.Fprintln(out, "! certutil missing (Debian/Ubuntu: sudo apt install libnss3-tools; Arch: sudo pacman -S nss): browsers may not trust Selfnet sites")
+			fmt.Fprintln(out, "[WARN] Browsers may not trust Selfnet sites: certutil is missing.")
+			fmt.Fprintln(out, "       Install it (Debian/Ubuntu: sudo apt install libnss3-tools, Arch: sudo pacman -S nss), then run: sudo selfnet repair")
 		} else {
 			tmp, _ := os.CreateTemp("", "selfnet-root-*.crt")
 			tmp.Write(rootPEM)
@@ -162,7 +166,7 @@ WantedBy=timers.target
 			for _, db := range nssDBs(u.HomeDir) {
 				if err := asUser(u, "certutil", "-d", db, "-A", "-t", "C,,", "-n", nick, "-i", tmp.Name()); err == nil {
 					st.NSSDBs = append(st.NSSDBs, db)
-					fmt.Fprintln(out, "✓ root trusted in", db)
+					fmt.Fprintln(out, "[OK] Certificate trusted by", browserName(db))
 				}
 			}
 		}
@@ -187,7 +191,9 @@ func Uninstall(out io.Writer) error {
 	}
 	_ = run("systemctl", "daemon-reload")
 	_ = run("systemctl", "restart", "systemd-resolved")
-	fmt.Fprintln(out, "✓ service removed, DNS restored")
+	fmt.Fprintln(out, "[OK] Resolver service removed")
+	fmt.Fprintln(out, "[OK] DNS settings restored")
+	fmt.Fprintln(out, "[OK] 'selfnet' command and app menu entry removed")
 	if os.Remove(sysCAPath) == nil {
 		_ = run("update-ca-certificates", "--fresh")
 	}
@@ -199,7 +205,8 @@ func Uninstall(out io.Writer) error {
 			_ = asUser(u, "certutil", "-d", db, "-D", "-n", nick)
 		}
 	}
-	fmt.Fprintln(out, "✓ Selfnet root removed from all stores")
+	fmt.Fprintln(out, "[OK] Certificate removed from the system and browsers")
+	_ = os.Remove(filepath.Dir(statePath))
 	return nil
 }
 
@@ -306,4 +313,46 @@ func SyncDNS(namespaces []string, out io.Writer) error {
 	}
 	fmt.Fprintln(out, "routing", strings.Join(namespaces, " "))
 	return run("systemctl", "try-reload-or-restart", "systemd-resolved")
+}
+
+func browserName(db string) string {
+	switch {
+	case strings.Contains(db, ".pki"):
+		return "Chrome / Chromium"
+	case strings.Contains(db, "librewolf"):
+		return "LibreWolf (" + filepath.Base(db) + ")"
+	default:
+		return "Firefox (" + filepath.Base(db) + ")"
+	}
+}
+
+// Removes lists, for people, what Uninstall takes away.
+func Removes() []string {
+	return []string{
+		"The Selfnet resolver service and its DNS rule (normal DNS is untouched)",
+		"The Selfnet certificate, from the system and your browsers",
+		"The 'selfnet' command and the app menu entry",
+	}
+}
+
+// Health checks every piece Install puts in place.
+func Health() []Check {
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	active := func(u string) bool { return exec.Command("systemctl", "is-active", "--quiet", u).Run() == nil }
+	links := true
+	for _, l := range commandLinks {
+		if t, err := os.Readlink(l); err != nil || t != binPath {
+			links = false
+		}
+	}
+	return []Check{
+		{"Program", exists(binPath)},
+		{"'selfnet' command on your PATH", links},
+		{"App menu entry", exists(desktop)},
+		{"Resolver service", active("selfnet-resolver")},
+		{"New-endings sync", active("selfnet-dns-sync.timer")},
+		{"DNS routing", exists(dropInPath)},
+		{"Certificate trusted", exists(sysCAPath) || exists(archCAPath)},
+		{"Resolver answering", panelUp()},
+	}
 }

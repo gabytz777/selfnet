@@ -59,12 +59,12 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 		return fmt.Errorf("copy exe: %w", err)
 	}
 	if err := addToPath(dir); err != nil {
-		fmt.Fprintln(out, "! could not add Selfnet to PATH:", err)
+		fmt.Fprintln(out, "[WARN] Could not add Selfnet to PATH:", err)
 	} else {
-		fmt.Fprintln(out, "✓ selfnet command added to PATH (open a new terminal)")
+		fmt.Fprintln(out, "[OK] 'selfnet' command on your PATH")
 	}
 	if err := os.WriteFile(shortcutPath(), []byte("[InternetShortcut]\r\nURL=http://127.0.0.1:5380/\r\nIconFile="+exe+"\r\nIconIndex=0\r\n"), 0o644); err == nil {
-		fmt.Fprintln(out, "✓ Selfnet in the Start menu")
+		fmt.Fprintln(out, "[OK] Start menu entry")
 	}
 
 	m, err := mgr.Connect()
@@ -91,13 +91,14 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 		return fmt.Errorf("start service: %w", err)
 	}
 	s.Close()
-	fmt.Fprintln(out, "✓ service SelfnetResolver running")
+	fmt.Fprintln(out, "[OK] Program")
+	fmt.Fprintln(out, "[OK] Resolver service")
 
 	// NRPT: Windows' built-in per-namespace DNS routing.
 	if err := SyncDNS(namespaces, io.Discard); err != nil {
 		return fmt.Errorf("NRPT rule: %w", err)
 	}
-	fmt.Fprintln(out, "✓ ."+namespaces[0]+" routed to the resolver (NRPT)")
+	fmt.Fprintln(out, "[OK] DNS routing for ."+strings.Join(namespaces, " .")+" (every other site is untouched)")
 
 	tmp, err := os.CreateTemp("", "selfnet-root-*.crt")
 	if err != nil {
@@ -110,7 +111,7 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 		return fmt.Errorf("trust root: %w", err)
 	}
 	serial, _ := certSerial(rootPEM)
-	fmt.Fprintln(out, "✓ Selfnet root trusted in the Windows certificate store")
+	fmt.Fprintln(out, "[OK] Certificate trusted by Windows and your browsers")
 
 	// Settings → Apps entry.
 	if k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, uninstallKey, registry.ALL_ACCESS); err == nil {
@@ -148,14 +149,16 @@ func Uninstall(out io.Writer) error {
 	}
 	_ = ps(fmt.Sprintf(`Get-DnsClientNrptRule | Where-Object Comment -eq "%s" | Remove-DnsClientNrptRule -Force`, nrptComment))
 	_ = ps("Clear-DnsClientCache")
-	fmt.Fprintln(out, "✓ service and DNS rule removed")
+	fmt.Fprintln(out, "[OK] Resolver service removed")
+	fmt.Fprintln(out, "[OK] DNS settings restored")
 	if st.CertSerial != "" {
 		_ = run("certutil", "-delstore", "Root", st.CertSerial)
-		fmt.Fprintln(out, "✓ Selfnet root removed")
+		fmt.Fprintln(out, "[OK] Certificate removed")
 	}
 	_ = registry.DeleteKey(registry.LOCAL_MACHINE, uninstallKey)
 	_ = removeFromPath(installDir())
 	_ = os.Remove(shortcutPath())
+	fmt.Fprintln(out, "[OK] 'selfnet' command and Start menu entry removed")
 	time.Sleep(time.Second)
 	// A running exe can't delete itself; remove the folder just after we exit.
 	_ = exec.Command("cmd", "/c", "ping -n 3 127.0.0.1 >nul & rmdir /s /q \""+installDir()+"\"").Start()
@@ -207,6 +210,12 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	defer in.Close()
+	// A running exe (an update started from "selfnet update") can't be
+	// overwritten, but it can be renamed out of the way.
+	_ = os.Remove(dst + ".old")
+	if _, err := os.Stat(dst); err == nil {
+		_ = os.Rename(dst, dst+".old")
+	}
 	out, err := os.Create(dst)
 	if err != nil {
 		return err
@@ -306,4 +315,54 @@ func broadcastEnvChange() {
 	const hwndBroadcast, wmSettingChange, smtoAbortIfHung = 0xffff, 0x001A, 0x0002
 	var res uintptr
 	send.Call(hwndBroadcast, wmSettingChange, 0, uintptr(unsafe.Pointer(env)), smtoAbortIfHung, 5000, uintptr(unsafe.Pointer(&res)))
+}
+
+// Removes lists, for people, what Uninstall takes away.
+func Removes() []string {
+	return []string{
+		"The Selfnet Resolver service and its DNS rule (normal DNS is untouched)",
+		"The Selfnet certificate",
+		"The 'selfnet' command, its PATH entry and the Start menu entry",
+	}
+}
+
+// Health checks every piece Install puts in place.
+func Health() []Check {
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	running := false
+	if m, err := mgr.Connect(); err == nil {
+		if s, err := m.OpenService(ServiceName); err == nil {
+			if st, err := s.Query(); err == nil {
+				running = st.State == svc.Running
+			}
+			s.Close()
+		}
+		m.Disconnect()
+	}
+	onPath := false
+	if k, err := registry.OpenKey(registry.LOCAL_MACHINE, envKey, registry.QUERY_VALUE); err == nil {
+		cur, _, _ := k.GetStringValue("Path")
+		k.Close()
+		for _, p := range strings.Split(cur, ";") {
+			if strings.EqualFold(strings.TrimRight(p, `\`), installDir()) {
+				onPath = true
+			}
+		}
+	}
+	rule := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
+		fmt.Sprintf(`if (@(Get-DnsClientNrptRule | Where-Object Comment -eq '%s').Count -eq 0) { exit 1 }`, nrptComment)).Run() == nil
+	cert := false
+	var st winState
+	if b, err := os.ReadFile(statePath()); err == nil && json.Unmarshal(b, &st) == nil && st.CertSerial != "" {
+		cert = exec.Command("certutil", "-store", "Root", st.CertSerial).Run() == nil
+	}
+	return []Check{
+		{"Program", exists(filepath.Join(installDir(), "selfnet-resolver.exe"))},
+		{"'selfnet' command on your PATH", exists(filepath.Join(installDir(), "selfnet.exe")) && onPath},
+		{"Start menu entry", exists(shortcutPath())},
+		{"Resolver service", running},
+		{"DNS routing", rule},
+		{"Certificate trusted", cert},
+		{"Resolver answering", panelUp()},
+	}
 }

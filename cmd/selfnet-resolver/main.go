@@ -45,17 +45,20 @@ const helpText = `Selfnet — an internet namespace of its own.
   selfnet serve app.lige http://127.0.0.1:3000   publish an app (dynamic sites)
 
 Setup:
-  install / uninstall                   (as root / Administrator)
-  run                                   run the resolver in the foreground
+  selfnet update                        install the latest version (--check to only look)
+  selfnet repair                        check the installation and fix what's broken
+  selfnet uninstall                     remove Selfnet completely
+  selfnet version
 `
 
 func main() {
-	cmd := defaultCommand()
+	cmd := "setup" // the downloaded file, started with no arguments
 	switch strings.TrimSuffix(strings.ToLower(filepath.Base(os.Args[0])), ".exe") {
 	case "selfnet", "selfnet-host":
 		cmd = "help" // typed in a terminal: never start a second resolver
 	}
 	if len(os.Args) > 1 && slices.Contains(hostcmd.Commands, os.Args[1]) {
+		updateNotice()
 		hostcmd.Main("selfnet", os.Args[1:])
 		return
 	}
@@ -71,23 +74,28 @@ func main() {
 		if runAsService(runResolver) { // services start with no arguments on some setups
 			return
 		}
-		setup()
-	case "uninstall-gui":
-		uninstallGUI(true)
+		setupCmd(os.Args[1:])
+	case "install":
+		setupCmd(os.Args[1:])
+	case "uninstall-gui": // Settings → Apps → Uninstall on Windows
+		uninstallCmd(nil)
+	case "uninstall":
+		uninstallCmd(os.Args[1:])
+	case "repair":
+		repairCmd(os.Args[1:])
+	case "update":
+		updateCmd(os.Args[1:])
+	case "version", "--version", "-v":
+		fmt.Println("selfnet", version)
 	case "run":
 		if !runAsService(runResolver) {
 			runResolver()
 		}
-	case "install":
-		check(install.Install(trust.RootPEM, trust.Namespaces(), os.Stdout))
-		fmt.Println("Selfnet installed. Restart your browser and open https://registry.selfnet")
-		fmt.Println("Control panel: http://127.0.0.1:5380  ·  try: selfnet help")
 	case "panel":
 		openPanel()
 	case "help", "-h", "--help":
+		updateNotice()
 		fmt.Print(helpText)
-	case "uninstall":
-		check(install.Uninstall(os.Stdout))
 	case "sync-dns":
 		// Run as root by the selfnet-dns-sync timer: copy the running
 		// resolver's endings into the OS DNS routing.
@@ -175,6 +183,7 @@ func runResolver() {
 		go func() { errc <- srv.ListenAndServe() }()
 	}
 	if *control != "" {
+		go watchReleases()
 		go func() { errc <- http.ListenAndServe(*control, controlAPI(r, *upstream, *nodes, *control)) }()
 	}
 	log.Printf("selfnet-resolver: DNS on %s, namespaces %v, nodes %s, upstream %s",
@@ -230,7 +239,7 @@ func controlAPI(r *resolver.Resolver, upstream, nodes, addr string) http.Handler
 		m := map[string]any{
 			"enabled": r.Enabled(), "namespaces": r.Namespaces(),
 			"selfnet_nodes": splitList(nodes), "upstream": upstream, "version": version,
-			"sync_error": serr,
+			"sync_error": serr, "update": availableUpdate(),
 		}
 		if !last.IsZero() {
 			m["last_sync"] = last

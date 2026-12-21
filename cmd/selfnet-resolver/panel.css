@@ -12,3 +12,4 @@ button.off{background:transparent;color:var(--fg)}
 a{color:var(--accent)}code,pre{background:var(--bg);border-radius:6px;font-size:.9em}code{padding:.1em .35em}pre{padding:.7em;overflow:auto}
 .tag{display:inline-block;border:1px solid var(--line);border-radius:12px;padding:0 .6em;margin:.15em .2em .15em 0}
 .links{padding-left:1.1em;margin:0}
+.update{border-color:var(--accent)}
