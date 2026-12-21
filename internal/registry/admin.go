@@ -53,7 +53,10 @@ func (r *AdminRequest) verify() error {
 		return errors.New("bad public key")
 	}
 	sig, err := base64.StdEncoding.DecodeString(r.Sig)
-	if err != nil {
+	// Only the canonical encoding: the decoder skips newlines, so another
+	// spelling of the same signature would get past the replay check.
+	if err != nil || base64.StdEncoding.EncodeToString(sig) != r.Sig ||
+		base64.StdEncoding.EncodeToString(pub) != r.PubKey {
 		return errors.New("bad signature")
 	}
 	if d := time.Since(time.Unix(r.TS, 0)); d > 2*time.Minute || d < -2*time.Minute {
