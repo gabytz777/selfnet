@@ -325,7 +325,7 @@ func isApp(t string) bool {
 // The app sees the visitor's Host and X-Forwarded-Proto: https.
 func target(t string) http.Handler {
 	if !isApp(t) {
-		return http.FileServer(http.Dir(t))
+		return folder(t)
 	}
 	u, err := url.Parse(t)
 	if err != nil || u.Host == "" {
@@ -346,6 +346,27 @@ func target(t string) http.Handler {
 			http.Error(w, "The site's app isn't responding right now.", http.StatusBadGateway)
 		},
 	}
+}
+
+// folder serves the files in dir, but never hidden files or folders
+// (.git, .env, ...; .well-known is allowed) and never anything a symlink
+// points to outside dir, so "serve mysite.lige ." in a project folder
+// doesn't publish the project's secrets.
+func folder(dir string) http.Handler {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		fail("%v", err)
+	}
+	files := http.FileServerFS(root.FS())
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, seg := range strings.Split(r.URL.Path, "/") {
+			if strings.HasPrefix(seg, ".") && seg != ".well-known" {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		files.ServeHTTP(w, r)
+	})
 }
 
 func isLoopback(h string) bool {
