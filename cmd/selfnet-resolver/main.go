@@ -99,12 +99,19 @@ func main() {
 	case "sync-dns":
 		// Run as root by the selfnet-dns-sync timer: copy the running
 		// resolver's endings into the OS DNS routing.
-		resp, err := http.Get("http://127.0.0.1:5380/status")
+		// The answer is untrusted (any local program can listen on the
+		// port while the resolver is down); SyncDNS keeps only valid
+		// Selfnet endings.
+		c := http.Client{Timeout: 10 * time.Second}
+		resp, err := c.Get("http://127.0.0.1:5380/status")
 		check(err)
 		var st struct {
 			Namespaces []string `json:"namespaces"`
 		}
-		check(json.NewDecoder(resp.Body).Decode(&st))
+		if resp.StatusCode != http.StatusOK {
+			check(fmt.Errorf("resolver status: %s", resp.Status))
+		}
+		check(json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&st))
 		resp.Body.Close()
 		check(install.SyncDNS(st.Namespaces, os.Stdout))
 	default:

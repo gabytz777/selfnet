@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"selfnet/internal/trust"
 )
 
 const (
@@ -289,12 +291,23 @@ func Installed() bool {
 	return err == nil
 }
 
-func writeDropIn(namespaces []string) (changed bool, err error) {
-	domains := ""
-	for _, ns := range namespaces {
-		domains += " ~" + ns
+// dropIn is the systemd-resolved snippet routing namespaces to the
+// resolver. Only well-formed Selfnet endings get in: this file is written
+// as root, so a hostile list must never add lines (DNS=...) or route
+// "~." or a real ending such as .com.
+func dropIn(namespaces []string) (string, error) {
+	clean := trust.CleanEndings(namespaces)
+	if len(clean) == 0 {
+		return "", errors.New("no valid endings")
 	}
-	want := fmt.Sprintf("[Resolve]\nDNS=%s\nDomains=%s\n", listenAddr, domains)
+	return fmt.Sprintf("[Resolve]\nDNS=%s\nDomains= ~%s\n", listenAddr, strings.Join(clean, " ~")), nil
+}
+
+func writeDropIn(namespaces []string) (changed bool, err error) {
+	want, err := dropIn(namespaces)
+	if err != nil {
+		return false, err
+	}
 	if cur, err := os.ReadFile(dropInPath); err == nil && string(cur) == want {
 		return false, nil
 	}
@@ -311,7 +324,7 @@ func SyncDNS(namespaces []string, out io.Writer) error {
 	if err != nil || !changed {
 		return err
 	}
-	fmt.Fprintln(out, "routing", strings.Join(namespaces, " "))
+	fmt.Fprintln(out, "routing", strings.Join(trust.CleanEndings(namespaces), " "))
 	return run("systemctl", "try-reload-or-restart", "systemd-resolved")
 }
 
