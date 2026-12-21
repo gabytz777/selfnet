@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync/atomic"
@@ -282,5 +283,35 @@ func TestLargeUDPAnswerIsTruncated(t *testing.T) {
 	// The cached copy stays whole for TCP clients.
 	if full := r.Resolve(context.Background(), req); full.Truncated || len(full.Answer) != 60 {
 		t.Fatalf("cache damaged: tc=%v answers=%d", full.Truncated, len(full.Answer))
+	}
+}
+
+func TestCacheForgetsNamesNeverAskedAgain(t *testing.T) {
+	c := NewCache(time.Hour)
+	now := time.Unix(1000, 0)
+	c.now = func() time.Time { return now }
+	reply := func(name string) (dns.Question, *dns.Msg) {
+		q := dns.Question{Name: name, Qtype: dns.TypeA, Qclass: dns.ClassINET}
+		m := new(dns.Msg)
+		m.SetQuestion(name, dns.TypeA)
+		rr, _ := dns.NewRR(name + " 30 IN A 10.0.0.1")
+		m.Answer = []dns.RR{rr}
+		return q, m
+	}
+	for i := 0; i < 100; i++ {
+		c.Put(reply(fmt.Sprintf("a%d.example.", i)))
+	}
+	now = now.Add(2 * time.Minute) // all expired, none asked again
+	c.Put(reply("fresh.example."))
+	if n := c.Len(); n != 1 {
+		t.Fatalf("%d entries kept, want 1", n)
+	}
+
+	c.MaxEntries = 10
+	for i := 0; i < 50; i++ {
+		c.Put(reply(fmt.Sprintf("b%d.example.", i)))
+	}
+	if n := c.Len(); n > 10 {
+		t.Fatalf("cache grew to %d past its cap of 10", n)
 	}
 }
