@@ -1,0 +1,295 @@
+// Package registry runs the Selfnet domain registry: people request names,
+// an admin approves them, and approved names get DNS records, a relay
+// token and certificates. Ownership is an ed25519 key held by the owner,
+// not an account, so nobody can take a name by resetting a password.
+// Every change is appended to a public log.
+package registry
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+type Status string
+
+const (
+	Pending   Status = "pending"
+	Active    Status = "active"
+	Rejected  Status = "rejected"
+	Suspended Status = "suspended"
+)
+
+// Domain is one registered (or requested) name, e.g. mysite.lige.
+// The owner automatically controls every subdomain (play.mysite.lige).
+type Domain struct {
+	Name      string    `json:"name"`
+	Owner     string    `json:"owner"` // base64 ed25519 public key
+	Status    Status    `json:"status"`
+	Requested time.Time `json:"requested"`
+	Decided   time.Time `json:"decided,omitempty"`
+	Expires   time.Time `json:"expires,omitempty"`
+	Token     string    `json:"token,omitempty"` // relay token, never public
+	Note      string    `json:"note,omitempty"`
+}
+
+// Config is the registry's policy.
+type Config struct {
+	Dir        string   // state directory
+	Namespaces []string // endings open for registration, e.g. selfnet, lige
+	Reserved   []string // labels nobody may register
+	RelayIP    string   // where site names point
+	MaxPending int      // per owner key
+	Term       time.Duration
+}
+
+var DefaultReserved = []string{
+	"ns1", "ns2", "relay", "registry", "www", "admin", "root", "api", "mail",
+	"selfnet", "support", "help", "security", "abuse", "login", "account",
+	"hello", "demo", "localhost", "test", "example", "invalid",
+}
+
+var labelRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// CheckName returns the normalized name, or why it can't be registered.
+// Only "<label>.<namespace>" can be requested; subdomains come with it.
+func (c *Config) CheckName(name string) (string, error) {
+	name = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
+	label, ns, ok := strings.Cut(name, ".")
+	if !ok || strings.Contains(ns, ".") {
+		return "", fmt.Errorf("ask for a name like mysite.%s (subdomains come with it)", c.Namespaces[0])
+	}
+	open := false
+	for _, n := range c.Namespaces {
+		if n == ns {
+			open = true
+		}
+	}
+	if !open {
+		return "", fmt.Errorf(".%s is not open for registration (open: %s)", ns, strings.Join(c.Namespaces, ", "))
+	}
+	if !labelRE.MatchString(label) || strings.Contains(label, "--") {
+		return "", errors.New("use lowercase letters, digits and single hyphens (max 63)")
+	}
+	for _, r := range c.Reserved {
+		if r == label {
+			return "", fmt.Errorf("%q is reserved", label)
+		}
+	}
+	return name, nil
+}
+
+// Store is the registry state on disk (registry.json + log.jsonl).
+// Every operation takes an exclusive file lock, so the server and the
+// admin CLI can run at the same time.
+type Store struct {
+	Cfg Config
+}
+
+type state struct {
+	Domains map[string]*Domain `json:"domains"`
+}
+
+func (s *Store) path(f string) string { return filepath.Join(s.Cfg.Dir, f) }
+
+// Update runs fn on the locked state and saves it if fn returns nil.
+// Read-only callers pass a fn that returns errNoSave.
+func (s *Store) Update(fn func(st *state) error) error {
+	if err := os.MkdirAll(s.Cfg.Dir, 0o700); err != nil {
+		return err
+	}
+	lf, err := os.OpenFile(s.path(".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lf.Close()
+	if err := lockFile(lf); err != nil {
+		return err
+	}
+	defer unlockFile(lf)
+
+	st := &state{Domains: map[string]*Domain{}}
+	if b, err := os.ReadFile(s.path("registry.json")); err == nil {
+		if err := json.Unmarshal(b, st); err != nil {
+			return fmt.Errorf("registry.json is corrupt: %w", err)
+		}
+	}
+	if err := fn(st); err != nil {
+		if errors.Is(err, errNoSave) {
+			return nil
+		}
+		return err
+	}
+	b, _ := json.MarshalIndent(st, "", "  ")
+	tmp := s.path("registry.json.tmp")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path("registry.json"))
+}
+
+var errNoSave = errors.New("no save")
+
+// View reads the state without saving.
+func (s *Store) View(fn func(st *state)) error {
+	return s.Update(func(st *state) error { fn(st); return errNoSave })
+}
+
+// Event is one line of the public log.
+type Event struct {
+	Time   time.Time `json:"time"`
+	Action string    `json:"action"`
+	Name   string    `json:"name"`
+	By     string    `json:"by"` // "owner:<key prefix>" or "admin"
+	Detail string    `json:"detail,omitempty"`
+}
+
+func (s *Store) logEvent(e Event) {
+	e.Time = time.Now().UTC()
+	f, err := os.OpenFile(s.path("log.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	b, _ := json.Marshal(e)
+	f.Write(append(b, '\n'))
+}
+
+func short(key string) string {
+	if len(key) > 10 {
+		return key[:10]
+	}
+	return key
+}
+
+// Request records a new pending name for owner.
+func (s *Store) Request(name, owner string) error {
+	name, err := s.Cfg.CheckName(name)
+	if err != nil {
+		return err
+	}
+	err = s.Update(func(st *state) error {
+		if d, ok := st.Domains[name]; ok {
+			if d.Owner == owner && d.Status == Pending {
+				return errors.New("already requested; waiting for approval")
+			}
+			if d.Status != Rejected && !(d.Status == Active && time.Now().After(d.Expires)) {
+				return fmt.Errorf("%s is taken", name)
+			}
+		}
+		pending := 0
+		for _, d := range st.Domains {
+			if d.Owner == owner && d.Status == Pending {
+				pending++
+			}
+		}
+		if pending >= s.Cfg.MaxPending {
+			return fmt.Errorf("you already have %d requests waiting", pending)
+		}
+		st.Domains[name] = &Domain{Name: name, Owner: owner, Status: Pending, Requested: time.Now().UTC()}
+		return nil
+	})
+	if err == nil {
+		s.logEvent(Event{Action: "requested", Name: name, By: "owner:" + short(owner)})
+	}
+	return err
+}
+
+// Get returns a copy of a domain.
+func (s *Store) Get(name string) (Domain, bool) {
+	var d Domain
+	var ok bool
+	s.View(func(st *state) {
+		if p, found := st.Domains[strings.ToLower(name)]; found {
+			d, ok = *p, true
+		}
+	})
+	return d, ok
+}
+
+// List returns domains sorted by name, optionally filtered by status.
+func (s *Store) List(only Status) []Domain {
+	var out []Domain
+	s.View(func(st *state) {
+		for _, d := range st.Domains {
+			if only == "" || d.Status == only {
+				out = append(out, *d)
+			}
+		}
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// Decide is an admin action: approve, reject, suspend, restore or delete.
+func (s *Store) Decide(name, action, note string) error {
+	name = strings.ToLower(name)
+	err := s.Update(func(st *state) error {
+		d, ok := st.Domains[name]
+		if !ok {
+			return fmt.Errorf("no such name: %s", name)
+		}
+		now := time.Now().UTC()
+		switch action {
+		case "approve":
+			if d.Status != Pending {
+				return fmt.Errorf("%s is %s, not pending", name, d.Status)
+			}
+			d.Status, d.Token, d.Expires = Active, newToken(), now.Add(s.Cfg.Term)
+		case "reject":
+			if d.Status != Pending {
+				return fmt.Errorf("%s is %s, not pending", name, d.Status)
+			}
+			d.Status = Rejected
+		case "suspend":
+			if d.Status != Active {
+				return fmt.Errorf("%s is %s, not active", name, d.Status)
+			}
+			d.Status = Suspended
+		case "restore":
+			if d.Status != Suspended {
+				return fmt.Errorf("%s is %s, not suspended", name, d.Status)
+			}
+			d.Status = Active
+		case "delete":
+			delete(st.Domains, name)
+			return nil
+		default:
+			return fmt.Errorf("unknown action %q", action)
+		}
+		d.Decided, d.Note = now, note
+		return nil
+	})
+	if err == nil {
+		s.logEvent(Event{Action: action + "d", Name: name, By: "admin", Detail: note})
+	}
+	return err
+}
+
+// Touch extends an active domain's term (sites renew by checking in).
+func (s *Store) Touch(name string) {
+	s.Update(func(st *state) error {
+		if d, ok := st.Domains[name]; ok && d.Status == Active {
+			d.Expires = time.Now().UTC().Add(s.Cfg.Term)
+			return nil
+		}
+		return errNoSave
+	})
+}
+
+func newToken() string {
+	b := make([]byte, 24)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// live reports whether a domain should currently resolve.
+func live(d *Domain) bool { return d.Status == Active && time.Now().Before(d.Expires) }

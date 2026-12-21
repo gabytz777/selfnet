@@ -1,0 +1,11 @@
+ca/
+site/
+bin/
+deploy/
+dist/
+android/build/
+ca-v1/
+release/
+*.keystore
+*.key
+.env

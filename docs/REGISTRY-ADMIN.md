@@ -1,0 +1,56 @@
+# Running the Selfnet registry (admins)
+
+The registry runs on the relay host as the service `selfnet-registry` (setup: [OPERATORS.md](OPERATORS.md)). Admin commands work directly on its files, so **only someone logged in on the relay host can approve anything**. The API has no admin endpoints at all.
+
+## Daily use
+
+```bash
+ssh you@relay-host
+cd ~/selfnet
+
+./selfnet-registry pending                          # requests waiting for you
+./selfnet-registry approve mysite.lige
+./selfnet-registry reject  mysite.lige "name too close to an existing site"
+./selfnet-registry list                             # everything
+```
+
+Approving a name takes effect within seconds: DNS records, the relay token and certificate issuing all switch on automatically.
+
+## Problems and disputes
+
+```bash
+./selfnet-registry suspend badsite.lige "phishing, report #3"   # goes offline right away
+./selfnet-registry restore badsite.lige
+./selfnet-registry delete  oldsite.lige                         # frees the name
+./selfnet-registry log                                           # full history
+```
+
+Always write a reason. It's shown to the owner and goes into the public log (`https://registry.selfnet/v1/log`).
+
+## Policy (current)
+
+- **Approval:** manual. Check the name isn't misleading (looks like a bank, a brand, or another Selfnet site) and isn't offensive.
+- **Reserved names:** `ns1 ns2 relay registry www admin root api mail selfnet support help security abuse login account hello demo localhost test example invalid`. They're in `internal/registry/store.go` (`DefaultReserved`).
+- **Term:** 1 year, renewed automatically every time the owner's site renews its certificate.
+- **Limit:** 3 pending requests per owner key.
+- **Open endings:** set with `-namespaces` (for example `selfnet,lige`). `.self`, `.sam` and `.ulige` are covered by the root certificate and routed by every app, but closed for registration. To open one, add it to `-namespaces` in the `selfnet-registry` service. No app update is needed.
+
+## Files on the relay host (`~/selfnet`)
+
+| Path | What it is |
+|---|---|
+| `registry/registry.json` | All names, owners and tokens. **Private**: back it up, never publish it |
+| `registry/log.jsonl` | Public append-only history |
+| `registry/base/*.zone` | Fixed records (ns1, relay, registry, hello…). Edit these, not `zones/` |
+| `registry/base/tokens.json` | Fixed relay tokens (hello, demo) |
+| `zones/` | Generated zones the root server reads (rewritten on every change) |
+| `tokens.json` | Generated relay tokens |
+| `issuing/` | The issuing CA that signs site certificates. **Secret** |
+
+The **root** CA key is not on the relay host. It's in `ca/root.key` on the admin's offline machine and is only needed to create a new issuing CA (every 3 years, or after a compromise). Keep it offline and backed up.
+
+## If the relay host is compromised
+
+1. Stop everything: `systemctl --user stop selfnet-registry selfnet-relay selfnet-root`.
+2. On the admin machine, create a new issuing CA with `bin/selfnet-ca intermediate -dir ca -out relayhost/issuing`, reissue the service certificates, and redeploy.
+3. Site owners keep their names. Their next renewal fetches a certificate from the new issuing CA.

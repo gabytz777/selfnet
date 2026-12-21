@@ -1,0 +1,63 @@
+package registry
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Request is what clients send. Sig signs Message(), proving the sender
+// holds the owner key; TS stops old requests from being replayed.
+type Request struct {
+	Kind   string `json:"kind"` // claim | status | cert
+	Name   string `json:"name"`
+	PubKey string `json:"pubkey"` // base64 ed25519
+	TS     int64  `json:"ts"`
+	CSR    string `json:"csr,omitempty"` // PEM, for kind=cert
+	Sig    string `json:"sig"`
+}
+
+func (r *Request) Message() []byte {
+	h := sha256.Sum256([]byte(r.CSR))
+	return []byte(fmt.Sprintf("selfnet-registry/1\n%s\n%s\n%d\n%s", r.Kind, r.Name, r.TS, hex.EncodeToString(h[:])))
+}
+
+// Sign fills PubKey, TS and Sig.
+func (r *Request) Sign(priv ed25519.PrivateKey) {
+	r.PubKey = base64.StdEncoding.EncodeToString(priv.Public().(ed25519.PublicKey))
+	r.TS = time.Now().Unix()
+	r.Sig = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, r.Message()))
+}
+
+// Verify checks the signature and freshness.
+func (r *Request) Verify() error {
+	pub, err := base64.StdEncoding.DecodeString(r.PubKey)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		return errors.New("bad public key")
+	}
+	sig, err := base64.StdEncoding.DecodeString(r.Sig)
+	if err != nil {
+		return errors.New("bad signature")
+	}
+	if d := time.Since(time.Unix(r.TS, 0)); d > 5*time.Minute || d < -5*time.Minute {
+		return errors.New("request too old (check your clock)")
+	}
+	if !ed25519.Verify(pub, r.Message(), sig) {
+		return errors.New("signature does not match")
+	}
+	return nil
+}
+
+// Response is what the registry returns.
+type Response struct {
+	Status  Status    `json:"status,omitempty"`
+	Message string    `json:"message,omitempty"`
+	Token   string    `json:"token,omitempty"`
+	Expires time.Time `json:"expires,omitempty"`
+	Cert    string    `json:"cert,omitempty"` // PEM chain
+	Error   string    `json:"error,omitempty"`
+}

@@ -1,0 +1,152 @@
+package registry
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"selfnet/internal/ca"
+)
+
+func setup(t *testing.T) (*Server, *httptest.Server, *ca.Authority) {
+	root, _ := ca.NewRoot([]string{"selfnet", "lige"}, time.Hour)
+	im, _ := root.NewIntermediate(time.Hour)
+	st := &Store{Cfg: Config{Dir: t.TempDir(), Namespaces: []string{"lige", "selfnet"},
+		Reserved: DefaultReserved, RelayIP: "192.0.2.1", MaxPending: 2, Term: 365 * 24 * time.Hour}}
+	s := &Server{Store: st, CA: im, CertTerm: time.Hour}
+	hs := httptest.NewServer(s.Handler())
+	t.Cleanup(hs.Close)
+	return s, hs, root
+}
+
+func call(t *testing.T, hs *httptest.Server, key ed25519.PrivateKey, kind, name, csr string) (int, Response) {
+	req := Request{Kind: kind, Name: name, CSR: csr}
+	req.Sign(key)
+	b, _ := json.Marshal(req)
+	resp, err := http.Post(hs.URL+"/v1/request", "application/json", bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var r Response
+	json.NewDecoder(resp.Body).Decode(&r)
+	return resp.StatusCode, r
+}
+
+func csrFor(names ...string) string {
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	der, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: names[0]}, DNSNames: names}, k)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
+}
+
+func TestFullFlow(t *testing.T) {
+	s, hs, root := setup(t)
+	_, owner, _ := ed25519.GenerateKey(nil)
+	_, other, _ := ed25519.GenerateKey(nil)
+
+	if code, r := call(t, hs, owner, "claim", "mysite.lige", ""); code != 200 || r.Status != Pending {
+		t.Fatalf("claim: %d %+v", code, r)
+	}
+	if code, _ := call(t, hs, other, "claim", "mysite.lige", ""); code != 409 {
+		t.Fatal("second owner could request a pending name")
+	}
+	if _, r := call(t, hs, owner, "status", "mysite.lige", ""); r.Status != Pending || r.Token != "" {
+		t.Fatalf("pending status leaked token: %+v", r)
+	}
+	if code, _ := call(t, hs, owner, "cert", "mysite.lige", csrFor("mysite.lige")); code != 403 {
+		t.Fatal("cert issued before approval")
+	}
+
+	if err := s.Store.Decide("mysite.lige", "approve", ""); err != nil {
+		t.Fatal(err)
+	}
+	_, r := call(t, hs, owner, "status", "mysite.lige", "")
+	if r.Status != Active || r.Token == "" {
+		t.Fatalf("after approve: %+v", r)
+	}
+	if code, _ := call(t, hs, other, "status", "mysite.lige", ""); code != 404 {
+		t.Fatal("non-owner saw status/token")
+	}
+
+	code, cr := call(t, hs, owner, "cert", "mysite.lige", csrFor("mysite.lige", "play.mysite.lige"))
+	if code != 200 {
+		t.Fatalf("cert: %d %+v", code, cr)
+	}
+	blk, rest := pem.Decode([]byte(cr.Cert))
+	leaf, _ := x509.ParseCertificate(blk.Bytes)
+	iblk, _ := pem.Decode(rest)
+	inter := x509.NewCertPool()
+	if ic, err := x509.ParseCertificate(iblk.Bytes); err == nil {
+		inter.AddCert(ic)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(root.Cert)
+	if _, err := leaf.Verify(x509.VerifyOptions{DNSName: "play.mysite.lige", Roots: roots, Intermediates: inter}); err != nil {
+		t.Fatalf("issued chain does not verify: %v", err)
+	}
+	if code, _ := call(t, hs, owner, "cert", "mysite.lige", csrFor("mysite.lige", "evil.lige")); code != 400 {
+		t.Fatal("cert issued for a name outside the domain")
+	}
+	if code, _ := call(t, hs, other, "cert", "mysite.lige", csrFor("mysite.lige")); code != 403 {
+		t.Fatal("non-owner got a cert")
+	}
+
+	zones, tokens := t.TempDir(), filepath.Join(t.TempDir(), "tokens.json")
+	if err := s.Store.Publish(zones, tokens); err != nil {
+		t.Fatal(err)
+	}
+	z, _ := os.ReadFile(filepath.Join(zones, "lige.zone"))
+	if !strings.Contains(string(z), "mysite IN A 192.0.2.1") || !strings.Contains(string(z), "*.mysite IN A") {
+		t.Fatalf("zone missing domain:\n%s", z)
+	}
+	tb, _ := os.ReadFile(tokens)
+	if !strings.Contains(string(tb), r.Token) {
+		t.Fatal("token not published")
+	}
+
+	s.Store.Decide("mysite.lige", "suspend", "abuse report")
+	s.Store.Publish(zones, tokens)
+	z, _ = os.ReadFile(filepath.Join(zones, "lige.zone"))
+	if strings.Contains(string(z), "mysite IN A") {
+		t.Fatal("suspended domain still published")
+	}
+}
+
+func TestNameRules(t *testing.T) {
+	c := Config{Namespaces: []string{"lige", "selfnet"}, Reserved: DefaultReserved}
+	for _, bad := range []string{"play.mysite.lige", "mysite.com", "relay.selfnet", "-x.lige", "a--b.lige", "UPPER_.lige", "lige"} {
+		if _, err := c.CheckName(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if n, err := c.CheckName("MySite.Lige."); err != nil || n != "mysite.lige" {
+		t.Errorf("normalize: %q %v", n, err)
+	}
+}
+
+func TestReplayRejected(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(nil)
+	r := Request{Kind: "claim", Name: "x.lige"}
+	r.Sign(key)
+	r.Name = "y.lige" // tampered
+	if r.Verify() == nil {
+		t.Fatal("tampered request verified")
+	}
+	r.Name, r.TS = "x.lige", time.Now().Add(-time.Hour).Unix()
+	if r.Verify() == nil {
+		t.Fatal("old request verified")
+	}
+}

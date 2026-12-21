@@ -1,0 +1,99 @@
+# Selfnet
+
+**An independent internet namespace that you can join with one app.**
+
+Selfnet gives websites addresses like `https://mysite.selfnet` or `https://mysite.lige`, outside the ICANN DNS system and without hosting companies. Anyone can host a site from their own computer, even behind CGNAT or a phone hotspot, and visitors only need the Selfnet resolver.
+
+- **Visitors:** install the resolver and open `.selfnet` sites in a normal browser, with a padlock. Normal internet use is untouched.
+- **Site owners:** `selfnet-host claim mysite.lige`, wait for approval, then `selfnet-host serve mysite.lige ./folder`. No public IP, port forwarding or VPN needed.
+- **Operators:** one small server (or a home machine with a free UDP tunnel) runs the relay, the root DNS and the registry.
+
+> Status: working prototype. It runs end to end on Linux. Windows is built but needs more real-world testing. An Android app is in progress.
+
+## Install the resolver
+
+Get the file for your device from **[Releases](../../releases)**. The resolver is the only thing a visitor needs.
+
+| Device | File | How |
+|---|---|---|
+| **Windows 10/11** | `SelfnetSetup.exe` | Double-click and accept the admin prompt. Remove it from Settings → Apps. |
+| **Linux** (systemd-resolved) | `selfnet-resolver-linux-amd64` / `-arm64` | `sudo apt install libnss3-tools` then `sudo ./selfnet-resolver-linux-amd64 install`. Remove with `sudo selfnet-resolver uninstall`. |
+
+Then open **https://registry.selfnet** to see every registered site.
+
+What the installer changes, and nothing else:
+- a background service
+- a DNS rule that sends **only** `.selfnet .lige .self .sam .ulige` to it
+- the Selfnet root certificate, which can only vouch for those endings
+
+## Host a site
+
+See **[docs/HOSTING.md](docs/HOSTING.md)**. Short version:
+
+```bash
+selfnet-host claim mysite.lige          # request a name (reviewed by an admin)
+selfnet-host status mysite.lige         # pending → active
+selfnet-host serve mysite.lige ./site   # publish a folder, plus -sub blog=./blog for subdomains
+```
+
+## How it works
+
+```
+ browser ── https://mysite.lige
+    │
+ selfnet-resolver (on the visitor's device)
+    ├─ normal names ──► your usual DNS provider over DNS-over-HTTPS, unmodified
+    └─ Selfnet names ─► answers 127.53.0.1 (a local forwarder)
+                         └─ one QUIC connection (UDP) ──► relay
+                                                           ├─ ns1.selfnet      root DNS over TLS
+                                                           ├─ registry.selfnet registry
+                                                           └─ mysite.lige ◄── QUIC ── selfnet-host (owner's computer)
+```
+
+- **Only outgoing UDP**, for visitors and site owners alike. The relay can sit behind a free UDP tunnel.
+- **End-to-end HTTPS.** The relay sees only the requested name (SNI) and passes the encrypted connection through. It can't read pages, and a site certificate it doesn't hold would be rejected.
+- **A name-constrained CA.** The Selfnet root carries a critical X.509 Name Constraints extension limiting it to the Selfnet endings, so even a stolen key can't mint a certificate browsers accept for `google.com`. Sites get 90-day certificates from an online issuing CA; the root key stays offline.
+- **Ownership is a key, not an account.** Every registry request is signed with the owner's ed25519 key, and every change goes into a public log.
+- **Validated answers.** Selfnet DNS answers containing records outside the asked-for ending are rejected and never cached, and Selfnet names are never sent to the normal DNS provider.
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `cmd/selfnet-resolver` | The resolver for visitors (Linux/Windows service, installer, Windows setup) |
+| `cmd/selfnet-host` | Site owners' tool: claim, status, serve |
+| `cmd/selfnet-relay` | QUIC relay (SNI passthrough, agent tunnels) |
+| `cmd/selfnet-root` | Root DNS server (DNS-over-TLS, one zone file per ending, live reload) |
+| `cmd/selfnet-registry` | Registry API, public page and admin commands |
+| `cmd/selfnet-ca` | Root and issuing CA tool |
+| `cmd/selfnet-agent`, `cmd/selfnet-site` | Low-level agent and a test HTTPS site |
+| `internal/trust` | What every client ships with: root certificate, relay address, endings |
+| `docs/` | Hosting, operating and admin guides |
+
+## Build
+
+Needs Go 1.25+.
+
+```bash
+go test ./...
+scripts/release.sh v0.1.0          # everything into release/, with SHA256SUMS
+```
+
+Clients embed `internal/trust/`. To run your **own** Selfnet network, see **[docs/OPERATORS.md](docs/OPERATORS.md)**.
+
+## Documentation
+
+- [docs/HOSTING.md](docs/HOSTING.md): host a site
+- [docs/OPERATORS.md](docs/OPERATORS.md): run a relay, root DNS and registry
+- [docs/REGISTRY-ADMIN.md](docs/REGISTRY-ADMIN.md): approve names, handle abuse
+- [SECURITY.md](SECURITY.md): trust model and reporting vulnerabilities
+
+## Known limits
+
+- A single relay and root server for now. Several independent operators, signed root zones and community relays are planned.
+- Certificates aren't revocable yet (they're short-lived instead), and there's no Certificate Transparency log.
+- Windows doesn't reliably enforce X.509 Name Constraints.
+
+## License
+
+[AGPL-3.0-or-later](LICENSE). If you run a modified Selfnet service for others, you have to share your changes.

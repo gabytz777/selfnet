@@ -1,0 +1,8 @@
+; Fixed records for the selfnet. zone. Copy to <registry dir>/base/selfnet.zone.
+; Clients reach every name through their QUIC tunnel, so these addresses are
+; placeholders (192.0.2.1 is reserved for documentation).
+ns1      IN A    192.0.2.1
+relay    IN A    192.0.2.1
+registry IN A    192.0.2.1
+hello    IN A    192.0.2.1
+www      IN CNAME hello.selfnet.

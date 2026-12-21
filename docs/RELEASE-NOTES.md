@@ -1,0 +1,14 @@
+## Which file do I need?
+
+**Just want to visit Selfnet sites?** You only need the resolver. No VPN, no account.
+
+| Your device | Download |
+|---|---|
+| Windows | `SelfnetSetup.exe` (double-click) |
+| Linux | `selfnet-resolver-linux-amd64` → `sudo ./selfnet-resolver-linux-amd64 install` |
+
+**Want to host a site?** Also get `selfnet-host` for your system and read [HOSTING.md](https://github.com/REPO/blob/main/docs/HOSTING.md).
+
+**Running your own network?** The `selfnet-relay`, `selfnet-root`, `selfnet-registry` and `selfnet-ca` files. See [OPERATORS.md](https://github.com/REPO/blob/main/docs/OPERATORS.md).
+
+Check downloads against `SHA256SUMS`.

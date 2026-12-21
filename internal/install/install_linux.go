@@ -1,0 +1,221 @@
+//go:build linux
+
+// Package install sets Selfnet up on the local machine and removes it again.
+package install
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+)
+
+const (
+	binPath    = "/usr/local/bin/selfnet-resolver"
+	unitPath   = "/etc/systemd/system/selfnet-resolver.service"
+	dropInPath = "/etc/systemd/resolved.conf.d/selfnet.conf"
+	sysCAPath  = "/usr/local/share/ca-certificates/selfnet-root.crt"
+	statePath  = "/var/lib/selfnet/install.json"
+	nick       = "Selfnet Root CA"
+	listenAddr = "127.0.0.1:5354"
+)
+
+// State records what install changed, so uninstall removes exactly that.
+type State struct {
+	NSSDBs []string `json:"nss_dbs"` // sql:/path databases we added the root to
+	Owner  string   `json:"owner"`   // user whose browser stores we touched
+}
+
+// Install copies the running binary, starts it as a service, routes only
+// the Selfnet namespaces to it and trusts the built-in Selfnet root.
+func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
+	if os.Geteuid() != 0 {
+		return errors.New("run with sudo")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := copyFile(self, binPath, 0o755); err != nil {
+		return fmt.Errorf("copy binary: %w", err)
+	}
+	unit := fmt.Sprintf(`[Unit]
+Description=Selfnet Resolver
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%s run -listen %s
+Restart=on-failure
+DynamicUser=yes
+NoNewPrivileges=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
+`, binPath, listenAddr)
+	if err := writeFile(unitPath, unit, 0o644); err != nil {
+		return err
+	}
+	domains := ""
+	for _, ns := range namespaces {
+		domains += " ~" + ns
+	}
+	if err := writeFile(dropInPath, fmt.Sprintf("[Resolve]\nDNS=%s\nDomains=%s\n", listenAddr, domains), 0o644); err != nil {
+		return err
+	}
+	for _, args := range [][]string{
+		{"systemctl", "daemon-reload"},
+		{"systemctl", "enable", "--now", "selfnet-resolver"},
+		{"systemctl", "restart", "systemd-resolved"},
+	} {
+		if err := run(args...); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintln(out, "✓ resolver service running, *."+namespaces[0]+" routed to it")
+
+	// System store (curl, most CLI tools).
+	if err := os.WriteFile(sysCAPath, rootPEM, 0o644); err == nil {
+		_ = run("update-ca-certificates")
+		fmt.Fprintln(out, "✓ root trusted in system store")
+	}
+
+	// Browser stores of the user who ran sudo.
+	st := State{}
+	if u, err := invokingUser(); err == nil {
+		st.Owner = u.Username
+		if _, err := exec.LookPath("certutil"); err != nil {
+			fmt.Fprintln(out, "! certutil missing (sudo apt install libnss3-tools): browsers will not trust Selfnet sites")
+		} else {
+			tmp, _ := os.CreateTemp("", "selfnet-root-*.crt")
+			tmp.Write(rootPEM)
+			tmp.Close()
+			os.Chmod(tmp.Name(), 0o644)
+			defer os.Remove(tmp.Name())
+			for _, db := range nssDBs(u.HomeDir) {
+				if err := asUser(u, "certutil", "-d", db, "-A", "-t", "C,,", "-n", nick, "-i", tmp.Name()); err == nil {
+					st.NSSDBs = append(st.NSSDBs, db)
+					fmt.Fprintln(out, "✓ root trusted in", db)
+				}
+			}
+		}
+	}
+	b, _ := json.MarshalIndent(st, "", "  ")
+	return writeFile(statePath, string(b), 0o600)
+}
+
+// Uninstall removes everything Install added and restores DNS.
+func Uninstall(out io.Writer) error {
+	if os.Geteuid() != 0 {
+		return errors.New("run with sudo")
+	}
+	var st State
+	if b, err := os.ReadFile(statePath); err == nil {
+		_ = json.Unmarshal(b, &st)
+	}
+	_ = run("systemctl", "disable", "--now", "selfnet-resolver")
+	for _, p := range []string{dropInPath, unitPath, binPath, statePath} {
+		_ = os.Remove(p)
+	}
+	_ = run("systemctl", "daemon-reload")
+	_ = run("systemctl", "restart", "systemd-resolved")
+	fmt.Fprintln(out, "✓ service removed, DNS restored")
+	if os.Remove(sysCAPath) == nil {
+		_ = run("update-ca-certificates", "--fresh")
+	}
+	if u, err := user.Lookup(st.Owner); err == nil {
+		for _, db := range st.NSSDBs {
+			_ = asUser(u, "certutil", "-d", db, "-D", "-n", nick)
+		}
+	}
+	fmt.Fprintln(out, "✓ Selfnet root removed from all stores")
+	return nil
+}
+
+// nssDBs lists the NSS stores used by Chromium-family browsers, Falkon
+// and every Firefox profile (deb and snap).
+func nssDBs(home string) []string {
+	dbs := []string{}
+	pki := filepath.Join(home, ".pki/nssdb")
+	if _, err := os.Stat(filepath.Join(pki, "cert9.db")); err == nil {
+		dbs = append(dbs, "sql:"+pki)
+	}
+	for _, pat := range []string{".mozilla/firefox/*", "snap/firefox/common/.mozilla/firefox/*", ".librewolf/*"} {
+		m, _ := filepath.Glob(filepath.Join(home, pat))
+		for _, p := range m {
+			if _, err := os.Stat(filepath.Join(p, "cert9.db")); err == nil {
+				dbs = append(dbs, "sql:"+p)
+			}
+		}
+	}
+	return dbs
+}
+
+func invokingUser() (*user.User, error) {
+	name := os.Getenv("SUDO_USER")
+	if name == "" || name == "root" {
+		return nil, errors.New("not run via sudo")
+	}
+	return user.Lookup(name)
+}
+
+func asUser(u *user.User, name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	uid, _ := strconv.Atoi(u.Uid)
+	gid, _ := strconv.Atoi(u.Gid)
+	cmd.SysProcAttr = credential(uint32(uid), uint32(gid))
+	cmd.Env = []string{"HOME=" + u.HomeDir, "PATH=/usr/bin:/bin"}
+	return cmd.Run()
+}
+
+func run(args ...string) error {
+	out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%v: %w: %s", args, err, out)
+	}
+	return nil
+}
+
+func writeFile(path, data string, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(data), mode)
+}
+
+func copyFile(src, dst string, mode os.FileMode) error {
+	if src == dst {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".new"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	out.Close()
+	return os.Rename(tmp, dst)
+}
+
+// Installed reports whether Selfnet is installed.
+func Installed() bool {
+	_, err := os.Stat(statePath)
+	return err == nil
+}
