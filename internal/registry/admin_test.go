@@ -1,0 +1,88 @@
+package registry
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"net/http"
+	"testing"
+)
+
+func adminCall(t *testing.T, url string, req AdminRequest) (int, map[string]any) {
+	t.Helper()
+	b, _ := json.Marshal(req)
+	resp, err := http.Post(url+"/v1/admin", "application/json", bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func TestAdminWeb(t *testing.T) {
+	s, hs, _ := setup(t)
+	_, owner, _ := ed25519.GenerateKey(rand.Reader)
+	if code, r := call(t, hs, owner, "claim", "mysite.lige", ""); code != 200 {
+		t.Fatal(r.Error)
+	}
+	_, adm, _ := ed25519.GenerateKey(rand.Reader)
+	signed := func(action, name, note string) AdminRequest {
+		r := AdminRequest{Action: action, Name: name, Note: note}
+		r.Sign(adm)
+		return r
+	}
+
+	// Not allowed until admins.txt lists it.
+	if code, _ := adminCall(t, hs.URL, signed("approve", "mysite.lige", "")); code != 403 {
+		t.Fatalf("unlisted key: got %d, want 403", code)
+	}
+	pub := signed("list", "", "").PubKey
+	if err := s.Store.AddAdmin(pub, "laptop"); err != nil {
+		t.Fatal(err)
+	}
+
+	code, r := adminCall(t, hs.URL, signed("list", "", ""))
+	if code != 200 || len(r["waiting"].([]any)) != 1 {
+		t.Fatalf("list: %d %v", code, r)
+	}
+
+	// A tampered note breaks the signature.
+	req := signed("reject", "mysite.lige", "spam")
+	req.Note = "something else"
+	if code, _ := adminCall(t, hs.URL, req); code != 401 {
+		t.Fatalf("tampered: got %d, want 401", code)
+	}
+
+	req = signed("approve", "mysite.lige", "")
+	if code, r := adminCall(t, hs.URL, req); code != 200 {
+		t.Fatalf("approve: %d %v", code, r)
+	}
+	if d, _ := s.Store.Get("mysite.lige"); d.Status != Active {
+		t.Fatalf("status %s, want active", d.Status)
+	}
+	// The same signed request can't be sent twice.
+	if code, _ := adminCall(t, hs.URL, req); code != 401 {
+		t.Fatalf("replay: got %d, want 401", code)
+	}
+
+	if err := s.Store.RemoveAdmin(pub[:10]); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := adminCall(t, hs.URL, signed("suspend", "mysite.lige", "")); code != 403 {
+		t.Fatalf("removed key: got %d, want 403", code)
+	}
+}
+
+func TestAdminHost(t *testing.T) {
+	for h, want := range map[string]bool{
+		"admin.registry.selfnet": true, "admin.registry.selfnet:443": true, "ADMIN.registry.selfnet": true,
+		"registry.selfnet": false, "127.0.0.1:9450": false, "evil.admin.x": false,
+	} {
+		if isAdminHost(h) != want {
+			t.Errorf("isAdminHost(%q) = %v", h, !want)
+		}
+	}
+}

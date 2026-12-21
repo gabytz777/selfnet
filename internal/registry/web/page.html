@@ -1,12 +1,12 @@
 <!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Selfnet Registry</title>
-<link rel="stylesheet" href="/style.css"></head><body><main>
+<link rel="stylesheet" href="/style.css?v=3"></head><body><main>
 <h1>Selfnet Registry</h1>
 <p class="lead">Names on Selfnet, an internet namespace of its own. Every request is reviewed by an admin, and every change is public in the <a href="/v1/log">log</a>.</p>
 <p>Open endings: {{range .NS}}<code>.{{.}}</code> {{end}}</p>
 
 <section id="me" class="card">
-  <h2>Request a name</h2>
+  <h2>Request a name or an ending</h2>
   <div id="nokey">
     <p>Your <b>owner key</b> proves a name is yours. There's no account or password: whoever holds the key owns the name.</p>
     <button id="newkey">Create an owner key</button>
@@ -16,22 +16,27 @@
     <p class="muted">Owner key <code id="pub"></code> is in this browser.
       <a href="#" id="savekey">Download a backup</a> · <a href="#" id="forget">Remove it from this browser</a></p>
     <form id="claim">
-      <label>Name <input id="name" placeholder="mysite.{{index .NS 0}}" autocomplete="off" required></label>
-      <label>What will it host? <textarea id="purpose" rows="2" maxlength="500" placeholder="e.g. my art portfolio"></textarea></label>
-      <label class="check"><input type="checkbox" id="dynamic"> It will run an app (a server, chat, game panel…), not just files</label>
+      <div class="mode" role="radiogroup">
+        <label><input type="radio" name="mode" value="site" checked> A site name, like <code>mysite.{{index .NS 0}}</code></label>
+        <label><input type="radio" name="mode" value="ending"> A new ending, like <code>.mything</code></label>
+      </div>
+      <label><span id="namelabel">Name</span> <input id="name" placeholder="mysite.{{index .NS 0}}" autocomplete="off" required></label>
+      <p class="hint" id="endhint" hidden>An ending is shared: once approved, anyone can request names under it. Endings used on the real internet (.com, .app, .dev…) are never allowed.</p>
+      <label><span id="purposelabel">What will it host?</span> <textarea id="purpose" rows="2" maxlength="500" placeholder="e.g. my art portfolio"></textarea></label>
+      <label class="check" id="dynrow"><input type="checkbox" id="dynamic"> It will run an app (a server, chat, game panel…), not just files</label>
       <p class="hint" id="dynhint" hidden>Apps need extra approval: describe exactly what it does.</p>
       <button>Send request</button>
     </form>
     <div id="mine"></div>
   </div>
   <p id="msg" role="status"></p>
-  <p class="hint">After approval, publish your site with <code>selfnet serve mysite.{{index .NS 0}} ./folder</code> (with the owner key saved to <code>~/.config/selfnet/owner.key</code>). A request without a dot, like <code>myending</code>, asks for a whole new ending.</p>
+  <p class="hint">After approval, publish your site with <code>selfnet serve mysite.{{index .NS 0}} ./folder</code> (with the owner key saved to <code>~/.config/selfnet/owner.key</code>).</p>
 </section>
 
-<h2>Sites</h2>
+<h2>Sites and endings</h2>
 <table><tr><th>Name</th><th>Hosts</th><th>Status</th><th>Expires</th></tr>
 {{range .Domains}}<tr><td>{{if and (eq .Status "active") .Site}}<a href="https://{{.Name}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}{{if .Dynamic}} <span class="tag">app</span>{{end}}{{if not .Site}} <span class="tag">ending</span>{{end}}{{if .BuiltIn}} <span class="tag">built-in</span>{{end}}</td>
 <td>{{.Purpose}}</td><td class="{{.Status}}">{{.Status}}</td><td>{{if and .Site (not .Expires.IsZero)}}{{.Expires.Format "2006-01-02"}}{{end}}</td></tr>{{end}}
 </table>
-<script src="/app.js"></script>
+<script src="/app.js?v=3"></script>
 </main></body></html>

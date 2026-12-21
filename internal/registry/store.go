@@ -288,6 +288,11 @@ func (s *Store) List(only Status) []Domain {
 
 // Decide is an admin action: approve, reject, suspend, restore or delete.
 func (s *Store) Decide(name, action, note string) error {
+	return s.DecideBy(name, action, note, "admin")
+}
+
+// DecideBy is Decide with who did it, for the public log.
+func (s *Store) DecideBy(name, action, note, by string) error {
 	name = strings.ToLower(name)
 	err := s.Update(func(st *state) error {
 		d, ok := st.Domains[name]
@@ -344,7 +349,7 @@ func (s *Store) Decide(name, action, note string) error {
 		return nil
 	})
 	if err == nil {
-		s.logEvent(Event{Action: action + "d", Name: name, By: "admin", Detail: note})
+		s.logEvent(Event{Action: action + "d", Name: name, By: by, Detail: note})
 	}
 	return err
 }

@@ -1,8 +1,19 @@
 # Running the Selfnet registry (admins)
 
-The registry runs on the relay host as the service `selfnet-registry` (setup: [OPERATORS.md](OPERATORS.md)). Admin commands work directly on its files, so **only someone logged in on the relay host can approve anything**. The API has no admin endpoints at all.
+The registry runs on the relay host as the service `selfnet-registry` (setup: [OPERATORS.md](OPERATORS.md)). You can manage it on the web or in a terminal.
 
-## Daily use
+## On the web: admin.registry.selfnet
+
+1. Open **https://admin.registry.selfnet** and click **Create an admin key**. The key stays in your browser and is also downloaded as `admin.key`; keep that file safe, since anyone holding it can approve and delete names.
+2. The page shows a command. Run it on the relay host (or through your `selfnet-admin` alias):
+   ```bash
+   ./selfnet-registry admin-add <the key it shows> "my laptop"
+   ```
+3. Click **I ran it, check again**. You now see everything waiting for you, with **Approve** and **Reject** (plus an optional reason the owner sees), and every name with its actions: suspend, restore, files only, delete.
+
+Every action is signed by the key in your browser, and the registry only accepts keys listed in `registry/admins.txt`, which only someone with a shell on the relay host can change. A stolen browser key can be cut off with `./selfnet-registry admin-remove <start of the key>`; `./selfnet-registry admins` lists them. Actions show up in the public log with the key's label.
+
+## In a terminal
 
 ```bash
 ssh you@relay-host

@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -23,6 +24,9 @@ type Server struct {
 	Store    *Store
 	CA       *ca.Authority // issuing CA (not the root)
 	CertTerm time.Duration
+	// Publish rewrites zones and tokens after an admin decision.
+	Publish   func() error
+	adminSeen seen
 }
 
 func (s *Server) Handler() http.Handler {
@@ -38,7 +42,15 @@ func (s *Server) Handler() http.Handler {
 			io.Copy(w, f)
 		}
 	})
-	mux.HandleFunc("GET /{$}", s.page)
+	mux.HandleFunc("POST /v1/admin", s.admin)
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		if isAdminHost(r.Host) {
+			adminPage(w, r)
+			return
+		}
+		s.page(w, r)
+	})
+	mux.HandleFunc("GET /admin.js", static("text/javascript; charset=utf-8", adminJS))
 	mux.HandleFunc("GET /app.js", static("text/javascript; charset=utf-8", appJS))
 	mux.HandleFunc("GET /style.css", static("text/css; charset=utf-8", styleCSS))
 	return mux
@@ -193,6 +205,30 @@ func (s *Server) domains(w http.ResponseWriter, _ *http.Request) {
 //go:embed web/page.html
 var pageHTML string
 
+//go:embed web/admin.html
+var adminHTML []byte
+
+//go:embed web/admin.js
+var adminJS []byte
+
+// isAdminHost: the admin page lives at admin.<registry host>.
+func isAdminHost(host string) bool {
+	h := strings.ToLower(host)
+	if i := strings.LastIndexByte(h, ':'); i > 0 && !strings.Contains(h[i:], "]") {
+		h = h[:i]
+	}
+	return strings.HasPrefix(h, "admin.")
+}
+
+func adminPage(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", csp)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Write(adminHTML)
+}
+
 //go:embed web/app.js
 var appJS []byte
 
@@ -217,5 +253,10 @@ func (s *Server) page(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", csp)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	pageTmpl.Execute(w, map[string]any{"NS": s.Store.Endings(), "Domains": s.public()})
+	ns := s.Store.Endings()
+	// Examples use the network's own first ending, not whatever sorts first.
+	if c := s.Store.Cfg.Namespaces; len(c) > 0 {
+		ns = append([]string{c[0]}, slices.DeleteFunc(ns, func(n string) bool { return n == c[0] })...)
+	}
+	pageTmpl.Execute(w, map[string]any{"NS": ns, "Domains": s.public()})
 }

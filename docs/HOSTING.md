@@ -25,7 +25,7 @@ The first time, this creates your **owner key** at `~/.config/selfnet/owner.key`
 
 ## 2. Wait for approval
 
-You can also request a name on the web: open **https://registry.selfnet**, create an owner key there (it downloads as `owner.key`; put it in the folder above to use it with the `selfnet` command), and fill in the form.
+You can also request a name (or a new ending) on the web: open **https://registry.selfnet**, create an owner key there (it downloads as `owner.key`; put it in the folder above to use it with the `selfnet` command), and fill in the form.
 
 A Selfnet admin reviews every request. Check where yours stands:
 
@@ -108,7 +108,7 @@ On Windows, you can start it with Task Scheduler at log-on.
 
 ## Request your own ending
 
-Want `.something` instead of `.lige`? Request the ending itself, without a dot:
+Want `.something` instead of `.lige`? On https://registry.selfnet choose **A new ending**, or request the ending itself, without a dot:
 
 ```bash
 selfnet claim something

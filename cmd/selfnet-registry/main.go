@@ -4,6 +4,7 @@
 //	selfnet-registry pending               # requests waiting for you
 //	selfnet-registry approve mysite.lige     # or: reject NAME "reason"
 //	selfnet-registry list | suspend | restore | delete | log
+//	selfnet-registry admin-add KEY "label"  # allow a key on admin.registry.selfnet
 //
 // Admin commands work on the local files directly, so only someone logged
 // in on the registry machine can approve anything.
@@ -70,7 +71,9 @@ func main() {
 		}()
 		kp, err := tls.LoadX509KeyPair(*cert, *key)
 		check(err)
-		srv := &http.Server{Addr: *listen, Handler: (&registry.Server{Store: st, CA: im, CertTerm: 90 * 24 * time.Hour}).Handler(),
+		rs := &registry.Server{Store: st, CA: im, CertTerm: 90 * 24 * time.Hour,
+			Publish: func() error { return st.Publish(*zones, *tokens) }}
+		srv := &http.Server{Addr: *listen, Handler: rs.Handler(),
 			TLSConfig: &tls.Config{Certificates: []tls.Certificate{kp}}, ReadHeaderTimeout: 10 * time.Second}
 		log.Printf("selfnet-registry: %s, open endings %s", *listen, *nsList)
 		log.Fatal(srv.ListenAndServeTLS("", ""))
@@ -109,6 +112,16 @@ func main() {
 		publish()
 		past := map[string]string{"approve": "approved", "reject": "rejected", "suspend": "suspended", "restore": "restored", "delete": "deleted", "static": "set to static files only"}
 		fmt.Printf("%s: %s\n", arg(0), past[cmd])
+	case "admin-add":
+		check(st.AddAdmin(arg(0), strings.Join(fs.Args()[1:], " ")))
+		fmt.Println("Admin key allowed. Reload admin.registry.selfnet.")
+	case "admin-remove":
+		check(st.RemoveAdmin(arg(0)))
+		fmt.Println("Admin key removed.")
+	case "admins":
+		for k, label := range st.Admins() {
+			fmt.Printf("%s  %s\n", k, label)
+		}
 	case "log":
 		b, _ := os.ReadFile(filepath.Join(*dir, "log.jsonl"))
 		os.Stdout.Write(b)
@@ -118,7 +131,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: selfnet-registry serve | pending | list | approve NAME | reject NAME [reason] | suspend NAME [reason] | restore NAME | static NAME [reason] | delete NAME | log")
+	fmt.Fprintln(os.Stderr, "usage: selfnet-registry serve | pending | list | approve NAME | reject NAME [reason] | suspend NAME [reason] | restore NAME | static NAME [reason] | delete NAME | log | admin-add KEY [label] | admin-remove KEY | admins")
 	os.Exit(2)
 }
 

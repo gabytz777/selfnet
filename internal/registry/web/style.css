@@ -6,10 +6,20 @@ a{color:var(--accent)}.muted,.hint{color:var(--muted)}.hint{font-size:.9em}
 code{background:var(--card);padding:.1em .35em;border-radius:4px;font-size:.9em}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:0 1.2em 1em;margin:1.5em 0}
 label{display:block;margin:.8em 0}label.check{display:flex;gap:.5em;align-items:center}
-input:not([type=checkbox]):not([type=file]),textarea{display:block;width:100%;box-sizing:border-box;margin-top:.3em;padding:.5em;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px}
+input:not([type=checkbox]):not([type=file]):not([type=radio]),textarea{display:block;width:100%;box-sizing:border-box;margin-top:.3em;padding:.5em;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px}
 button{font:inherit;padding:.45em 1em;border-radius:6px;border:1px solid var(--line);background:var(--accent);color:#fff;cursor:pointer}
 label.file{color:var(--muted)}
 table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.35em .6em;border-bottom:1px solid var(--line);vertical-align:top}
 .pending{color:var(--warn)}.suspended,.rejected,.err{color:var(--bad)}
 .tag{font-size:.75em;border:1px solid var(--line);border-radius:10px;padding:0 .5em;color:var(--muted)}
 #mine table{margin-top:1em}
+pre{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.7em;overflow:auto;white-space:pre-wrap;word-break:break-all}
+button.secondary{background:transparent;color:var(--fg)}button.danger{background:var(--bad);border-color:var(--bad)}
+.req{border-top:1px solid var(--line);padding:.6em 0}.req:first-child{border-top:0}.req h3{margin:.3em 0}
+.req .row{display:flex;gap:.5em;align-items:center}.req .row input{margin:0;flex:1}
+.purpose{white-space:pre-wrap;overflow-wrap:anywhere}.small{font-size:.85em}
+.tag.ending{border-color:var(--accent);color:var(--accent)}.tag.wants-dynamic{border-color:var(--warn);color:var(--warn)}
+select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:.3em}
+.mode{display:flex;gap:1.2em;margin:.8em 0}.mode label{display:flex;gap:.4em;margin:0;align-items:center}
+[hidden]{display:none!important}
+.mode{flex-wrap:wrap}

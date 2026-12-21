@@ -88,12 +88,27 @@ $("forget").onclick = (e) => {
   localStorage.removeItem("selfnet.ownerkey"); key = null; show();
 };
 $("dynamic").onchange = () => { $("dynhint").hidden = !$("dynamic").checked; $("purpose").required = $("dynamic").checked; };
+const ending = () => document.querySelector("input[name=mode]:checked").value === "ending";
+document.querySelectorAll("input[name=mode]").forEach((r) => (r.onchange = () => {
+  const end = ending();
+  $("namelabel").textContent = end ? "Ending" : "Name";
+  $("name").placeholder = end ? "mything" : $("name").dataset.site || $("name").placeholder;
+  $("purposelabel").textContent = end ? "What is this ending for?" : "What will it host?";
+  $("endhint").hidden = !end; $("dynrow").hidden = end; $("dynhint").hidden = true;
+  $("purpose").required = end;
+  if (end) $("dynamic").checked = false;
+}));
+$("name").dataset.site = $("name").placeholder;
 $("claim").onsubmit = async (e) => {
   e.preventDefault();
-  const n = $("name").value.trim().toLowerCase().replace(/\.$/, "");
+  let n = $("name").value.trim().toLowerCase().replace(/\.$/, "");
+  if (ending()) {
+    n = n.replace(/^\./, "");
+    if (n.includes(".")) { msg("An ending is one word, without dots (like mything).", true); return; }
+  } else if (!n.includes(".")) { msg(`A site name needs an ending, like ${n}.${$("name").dataset.site.split(".").pop()}. To ask for a new ending, choose "A new ending".`, true); return; }
   try {
     const r = await call("claim", n, $("purpose").value.trim(), $("dynamic").checked);
-    remember(n); msg(r.message); $("claim").reset(); showMine();
+    remember(n); msg(r.message); $("claim").reset(); document.querySelector("input[name=mode]").dispatchEvent(new Event("change")); showMine();
   } catch (err) { msg(err.message, true); }
 };
 
