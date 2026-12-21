@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -183,11 +184,17 @@ func (s *Store) logEvent(e Event) {
 	e.Time = time.Now().UTC()
 	f, err := os.OpenFile(s.path("log.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
+		log.Printf("registry: public log: %v (lost: %s %s)", err, e.Action, e.Name)
 		return
 	}
-	defer f.Close()
 	b, _ := json.Marshal(e)
-	f.Write(append(b, '\n'))
+	_, err = f.Write(append(b, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		log.Printf("registry: public log: %v (lost: %s %s)", err, e.Action, e.Name)
+	}
 }
 
 func short(key string) string {

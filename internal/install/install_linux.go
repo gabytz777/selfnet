@@ -202,22 +202,42 @@ WantedBy=timers.target
 			fmt.Fprintln(out, "[WARN] Browsers may not trust Selfnet sites: certutil is missing.")
 			fmt.Fprintln(out, "       Install it (Debian/Ubuntu: sudo apt install libnss3-tools, Arch: sudo pacman -S nss), then run: sudo selfnet repair")
 		} else {
-			tmp, _ := os.CreateTemp("", "selfnet-root-*.crt")
-			tmp.Write(rootPEM)
-			tmp.Close()
-			os.Chmod(tmp.Name(), 0o644)
-			defer os.Remove(tmp.Name())
-			var added []string
-			for _, db := range nssDBs(u.HomeDir) {
-				if err := asUser(u, "certutil", "-d", db, "-A", "-t", "C,,", "-n", nick, "-i", tmp.Name()); err == nil {
-					added = append(added, db)
-					fmt.Fprintln(out, "[OK] Certificate trusted by", browserName(db))
+			if certFile, err := tempCert(rootPEM); err != nil {
+				fmt.Fprintln(out, "[WARN] Browsers may not trust Selfnet sites:", err)
+			} else {
+				defer os.Remove(certFile)
+				var added []string
+				for _, db := range nssDBs(u.HomeDir) {
+					if err := asUser(u, "certutil", "-d", db, "-A", "-t", "C,,", "-n", nick, "-i", certFile); err == nil {
+						added = append(added, db)
+						fmt.Fprintln(out, "[OK] Certificate trusted by", browserName(db))
+					}
 				}
+				st.add(u.Username, added)
 			}
-			st.add(u.Username, added)
 		}
 	}
 	return saveState(st)
+}
+
+// tempCert writes the root to a file the browser user can read.
+func tempCert(rootPEM []byte) (string, error) {
+	tmp, err := os.CreateTemp("", "selfnet-root-*.crt")
+	if err != nil {
+		return "", err
+	}
+	_, err = tmp.Write(rootPEM)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(tmp.Name(), 0o644)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+		return "", err
+	}
+	return tmp.Name(), nil
 }
 
 func saveState(st State) error {

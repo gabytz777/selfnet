@@ -66,7 +66,9 @@ func main() {
 		publish()
 		go func() { // expired names drop out of DNS on their own
 			for range time.Tick(10 * time.Minute) {
-				st.Publish(*zones, *tokens)
+				if err := st.Publish(*zones, *tokens); err != nil {
+					log.Printf("selfnet-registry: publish: %v", err)
+				}
 			}
 		}()
 		kp, err := tls.LoadX509KeyPair(*cert, *key)

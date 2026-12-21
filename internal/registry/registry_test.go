@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -292,5 +293,20 @@ func TestLogActionNames(t *testing.T) {
 		if !strings.Contains(string(b), good) {
 			t.Errorf("log lacks %s", good)
 		}
+	}
+}
+
+func TestLogFailureIsReported(t *testing.T) {
+	dir := t.TempDir()
+	s := &Store{Cfg: Config{Dir: dir}}
+	if err := os.Mkdir(filepath.Join(dir, "log.jsonl"), 0o755); err != nil { // can't be opened as a file
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	s.logEvent(Event{Action: "approved", Name: "x.lige"})
+	if !strings.Contains(buf.String(), "lost: approved x.lige") {
+		t.Fatalf("failure not reported: %q", buf.String())
 	}
 }
