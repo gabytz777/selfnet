@@ -310,3 +310,48 @@ func TestLogFailureIsReported(t *testing.T) {
 		t.Fatalf("failure not reported: %q", buf.String())
 	}
 }
+
+func TestOwnerRequestCannotBeReplayed(t *testing.T) {
+	s, hs, _ := setup(t)
+	_, owner, _ := ed25519.GenerateKey(rand.Reader)
+	post := func(r Request) (int, Response) {
+		b, _ := json.Marshal(r)
+		resp, err := http.Post(hs.URL+"/v1/request", "application/json", bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out Response
+		json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	claim := Request{Kind: "claim", Name: "mysite.lige"}
+	claim.Sign(owner)
+	if code, r := post(claim); code != 200 {
+		t.Fatal(r.Error)
+	}
+	s.Store.Decide("mysite.lige", "approve", "")
+
+	// The owner asks for dynamic, then changes their mind; replaying the
+	// first request must not undo that.
+	dyn := Request{Kind: "describe", Name: "mysite.lige", Purpose: "a chat server for friends", Dynamic: true}
+	dyn.Sign(owner)
+	if code, r := post(dyn); code != 200 {
+		t.Fatal(r.Error)
+	}
+	if code, _ := post(dyn); code != 409 {
+		t.Fatalf("replay accepted: %d", code)
+	}
+	dyn.Sig = dyn.Sig[:8] + "\n" + dyn.Sig[8:]
+	if code, _ := post(dyn); code == 200 {
+		t.Fatal("respelled replay accepted")
+	}
+	// Status is read-only and may be repeated.
+	st := Request{Kind: "status", Name: "mysite.lige"}
+	st.Sign(owner)
+	for i := 0; i < 2; i++ {
+		if code, r := post(st); code != 200 {
+			t.Fatalf("status %d: %d %s", i, code, r.Error)
+		}
+	}
+}
