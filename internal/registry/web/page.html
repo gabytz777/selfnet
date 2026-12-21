@@ -30,7 +30,7 @@
 
 <h2>Sites</h2>
 <table><tr><th>Name</th><th>Hosts</th><th>Status</th><th>Expires</th></tr>
-{{range .Domains}}<tr><td>{{if and (eq .Status "active") .Site}}<a href="https://{{.Name}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}{{if .Dynamic}} <span class="tag">app</span>{{end}}{{if not .Site}} <span class="tag">ending</span>{{end}}</td>
+{{range .Domains}}<tr><td>{{if and (eq .Status "active") .Site}}<a href="https://{{.Name}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}{{if .Dynamic}} <span class="tag">app</span>{{end}}{{if not .Site}} <span class="tag">ending</span>{{end}}{{if .BuiltIn}} <span class="tag">built-in</span>{{end}}</td>
 <td>{{.Purpose}}</td><td class="{{.Status}}">{{.Status}}</td><td>{{if and .Site (not .Expires.IsZero)}}{{.Expires.Format "2006-01-02"}}{{end}}</td></tr>{{end}}
 </table>
 <script src="/app.js"></script>

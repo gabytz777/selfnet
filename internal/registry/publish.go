@@ -93,3 +93,22 @@ func writeAtomic(path, data string, mode os.FileMode) error {
 	}
 	return os.Rename(tmp, path)
 }
+
+// BaseSites lists the names served with fixed tokens (base/tokens.json),
+// such as hello.selfnet.
+func (s *Store) BaseSites() []string {
+	raw, err := os.ReadFile(s.path(filepath.Join("base", "tokens.json")))
+	if err != nil {
+		return nil
+	}
+	var tokens map[string][]string
+	if json.Unmarshal(raw, &tokens) != nil {
+		return nil
+	}
+	var out []string
+	for _, names := range tokens {
+		out = append(out, names...)
+	}
+	sort.Strings(out)
+	return out
+}

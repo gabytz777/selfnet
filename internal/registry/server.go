@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -159,15 +160,21 @@ type publicDomain struct {
 	Site    bool      `json:"site"` // false for an ending
 	Purpose string    `json:"purpose,omitempty"`
 	Dynamic bool      `json:"dynamic,omitempty"`
+	BuiltIn bool      `json:"builtin,omitempty"` // fixed site from base/tokens.json
 }
 
 func (s *Server) public() []publicDomain {
 	var out []publicDomain
 	for _, d := range s.Store.List("") {
 		if d.Status == Active || d.Status == Pending || d.Status == Suspended {
-			out = append(out, publicDomain{d.Name, d.Status, d.Expires, !IsEnding(d.Name), d.Purpose, d.Dynamic})
+			out = append(out, publicDomain{d.Name, d.Status, d.Expires, !IsEnding(d.Name), d.Purpose, d.Dynamic, false})
 		}
 	}
+	// Built-in sites run on fixed records and tokens, not claims.
+	for _, n := range s.Store.BaseSites() {
+		out = append(out, publicDomain{Name: n, Status: Active, Site: true, Purpose: "Built into Selfnet", BuiltIn: true})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
