@@ -261,3 +261,36 @@ func TestTransfer(t *testing.T) {
 		t.Fatal("transfer to the same key should fail")
 	}
 }
+
+func TestLogActionNames(t *testing.T) {
+	s := &Store{Cfg: Config{Dir: t.TempDir(), Namespaces: []string{"lige"}, MaxPending: 5, Term: time.Hour}}
+	owner := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	for _, step := range [][2]string{{"a.lige", "reject"}, {"b.lige", "approve"}, {"b.lige", "suspend"}, {"b.lige", "restore"}, {"b.lige", "delete"}} {
+		if _, ok := s.Get(step[0]); !ok {
+			if err := s.RequestWith(step[0], owner, "a site about cats", true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.Decide(step[0], step[1], ""); err != nil {
+			t.Fatal(step, err)
+		}
+	}
+	if err := s.RequestWith("c.lige", owner, "a site about cats", true); err != nil {
+		t.Fatal(err)
+	}
+	s.Decide("c.lige", "approve", "")
+	if err := s.Decide("c.lige", "static", ""); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(s.Cfg.Dir, "log.jsonl"))
+	for _, bad := range []string{"rejectd", "suspendd", "staticd"} {
+		if strings.Contains(string(b), bad) {
+			t.Errorf("log says %q", bad)
+		}
+	}
+	for _, good := range []string{`"rejected"`, `"suspended"`, `"made static"`, `"restored"`, `"deleted"`} {
+		if !strings.Contains(string(b), good) {
+			t.Errorf("log lacks %s", good)
+		}
+	}
+}
