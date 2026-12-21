@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -52,6 +53,18 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 	_ = stopService() // allow overwriting on reinstall
 	if err := copyFile(self, exe); err != nil {
 		return fmt.Errorf("copy exe: %w", err)
+	}
+	// "selfnet" in any terminal: same program, on the system PATH.
+	if err := copyFile(self, filepath.Join(dir, "selfnet.exe")); err != nil {
+		return fmt.Errorf("copy exe: %w", err)
+	}
+	if err := addToPath(dir); err != nil {
+		fmt.Fprintln(out, "! could not add Selfnet to PATH:", err)
+	} else {
+		fmt.Fprintln(out, "✓ selfnet command added to PATH (open a new terminal)")
+	}
+	if err := os.WriteFile(shortcutPath(), []byte("[InternetShortcut]\r\nURL=http://127.0.0.1:5380/\r\nIconFile="+exe+"\r\nIconIndex=0\r\n"), 0o644); err == nil {
+		fmt.Fprintln(out, "✓ Selfnet in the Start menu")
 	}
 
 	m, err := mgr.Connect()
@@ -141,6 +154,8 @@ func Uninstall(out io.Writer) error {
 		fmt.Fprintln(out, "✓ Selfnet root removed")
 	}
 	_ = registry.DeleteKey(registry.LOCAL_MACHINE, uninstallKey)
+	_ = removeFromPath(installDir())
+	_ = os.Remove(shortcutPath())
 	time.Sleep(time.Second)
 	// A running exe can't delete itself; remove the folder just after we exit.
 	_ = exec.Command("cmd", "/c", "ping -n 3 127.0.0.1 >nul & rmdir /s /q \""+installDir()+"\"").Start()
@@ -225,4 +240,70 @@ foreach ($r in $have) { if ($want -notcontains $r.Namespace[0]) { Remove-DnsClie
 foreach ($n in $want) { if (-not ($have | Where-Object { $_.Namespace -contains $n })) { Add-DnsClientNrptRule -Namespace $n -NameServers '127.0.0.1' -Comment '%s'; $changed = $true } }
 if ($changed) { Clear-DnsClientCache }`, strings.Join(want, ","), nrptComment, nrptComment)
 	return ps(script)
+}
+
+func shortcutPath() string {
+	return filepath.Join(os.Getenv("ProgramData"), `Microsoft\Windows\Start Menu\Programs`, "Selfnet.url")
+}
+
+const envKey = `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`
+
+func editPath(fn func([]string) []string) error {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, envKey, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	cur, _, err := k.GetStringValue("Path")
+	if err != nil {
+		return err
+	}
+	var parts []string
+	for _, p := range strings.Split(cur, ";") {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	next := strings.Join(fn(parts), ";")
+	if next == cur {
+		return nil
+	}
+	if err := k.SetExpandStringValue("Path", next); err != nil {
+		return err
+	}
+	broadcastEnvChange()
+	return nil
+}
+
+func addToPath(dir string) error {
+	return editPath(func(p []string) []string {
+		for _, x := range p {
+			if strings.EqualFold(strings.TrimRight(x, `\`), dir) {
+				return p
+			}
+		}
+		return append(p, dir)
+	})
+}
+
+func removeFromPath(dir string) error {
+	return editPath(func(p []string) []string {
+		var out []string
+		for _, x := range p {
+			if !strings.EqualFold(strings.TrimRight(x, `\`), dir) {
+				out = append(out, x)
+			}
+		}
+		return out
+	})
+}
+
+// broadcastEnvChange tells Explorer (and new terminals) that PATH changed.
+func broadcastEnvChange() {
+	env, _ := windows.UTF16PtrFromString("Environment")
+	user32 := windows.NewLazySystemDLL("user32.dll")
+	send := user32.NewProc("SendMessageTimeoutW")
+	const hwndBroadcast, wmSettingChange, smtoAbortIfHung = 0xffff, 0x001A, 0x0002
+	var res uintptr
+	send.Call(hwndBroadcast, wmSettingChange, 0, uintptr(unsafe.Pointer(env)), smtoAbortIfHung, 5000, uintptr(unsafe.Pointer(&res)))
 }

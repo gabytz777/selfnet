@@ -21,13 +21,16 @@ const (
 	unitPath   = "/etc/systemd/system/selfnet-resolver.service"
 	dropInPath = "/etc/systemd/resolved.conf.d/selfnet.conf"
 	syncUnit   = "/etc/systemd/system/selfnet-dns-sync.service"
+	desktop    = "/usr/share/applications/selfnet.desktop"
 	syncTimer  = "/etc/systemd/system/selfnet-dns-sync.timer"
-	sysCAPath  = "/usr/local/share/ca-certificates/selfnet-root.crt"         // Debian, Ubuntu
+	sysCAPath  = "/usr/local/share/ca-certificates/selfnet-root.crt"          // Debian, Ubuntu
 	archCAPath = "/etc/ca-certificates/trust-source/anchors/selfnet-root.crt" // Arch, Fedora-style p11-kit
 	statePath  = "/var/lib/selfnet/install.json"
 	nick       = "Selfnet Root CA"
 	listenAddr = "127.0.0.1:5354"
 )
+
+var commandLinks = []string{"/usr/local/bin/selfnet", "/usr/local/bin/selfnet-host"}
 
 // State records what install changed, so uninstall removes exactly that.
 type State struct {
@@ -54,6 +57,23 @@ then run this installer again`)
 	if err := copyFile(self, binPath, 0o755); err != nil {
 		return fmt.Errorf("copy binary: %w", err)
 	}
+	// One program, several names: "selfnet" for people, "selfnet-host"
+	// for existing scripts. /usr/local/bin is on everyone's PATH.
+	for _, l := range commandLinks {
+		_ = os.Remove(l)
+		if err := os.Symlink(binPath, l); err != nil {
+			return fmt.Errorf("link %s: %w", l, err)
+		}
+	}
+	_ = writeFile(desktop, `[Desktop Entry]
+Type=Application
+Name=Selfnet
+Comment=Selfnet control panel
+Exec=xdg-open http://127.0.0.1:5380/
+Icon=network-workgroup
+Categories=Network;
+`, 0o644)
+	fmt.Fprintln(out, "✓ selfnet command installed (try: selfnet help), Selfnet in your app menu")
 	unit := fmt.Sprintf(`[Unit]
 Description=Selfnet Resolver
 After=network-online.target
@@ -162,7 +182,7 @@ func Uninstall(out io.Writer) error {
 	}
 	_ = run("systemctl", "disable", "--now", "selfnet-dns-sync.timer")
 	_ = run("systemctl", "disable", "--now", "selfnet-resolver")
-	for _, p := range []string{dropInPath, unitPath, syncUnit, syncTimer, binPath, statePath} {
+	for _, p := range append([]string{dropInPath, unitPath, syncUnit, syncTimer, binPath, statePath, desktop}, commandLinks...) {
 		_ = os.Remove(p)
 	}
 	_ = run("systemctl", "daemon-reload")

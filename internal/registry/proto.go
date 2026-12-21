@@ -13,17 +13,26 @@ import (
 // Request is what clients send. Sig signs Message(), proving the sender
 // holds the owner key; TS stops old requests from being replayed.
 type Request struct {
-	Kind   string `json:"kind"` // claim | status | cert
-	Name   string `json:"name"`
-	PubKey string `json:"pubkey"` // base64 ed25519
-	TS     int64  `json:"ts"`
-	CSR    string `json:"csr,omitempty"` // PEM, for kind=cert
-	Sig    string `json:"sig"`
+	Kind string `json:"kind"` // claim | status | cert | describe
+	Name string `json:"name"`
+	// Purpose says what the site will host; required for dynamic sites.
+	Purpose string `json:"purpose,omitempty"`
+	Dynamic bool   `json:"dynamic,omitempty"` // wants to run an app, not just files
+	PubKey  string `json:"pubkey"`            // base64 ed25519
+	TS      int64  `json:"ts"`
+	CSR     string `json:"csr,omitempty"` // PEM, for kind=cert
+	Sig     string `json:"sig"`
 }
 
 func (r *Request) Message() []byte {
 	h := sha256.Sum256([]byte(r.CSR))
-	return []byte(fmt.Sprintf("selfnet-registry/1\n%s\n%s\n%d\n%s", r.Kind, r.Name, r.TS, hex.EncodeToString(h[:])))
+	m := fmt.Sprintf("selfnet-registry/1\n%s\n%s\n%d\n%s", r.Kind, r.Name, r.TS, hex.EncodeToString(h[:]))
+	if r.Purpose != "" || r.Dynamic {
+		// Added later; requests without these keep the original format.
+		p := sha256.Sum256([]byte(r.Purpose))
+		m += fmt.Sprintf("\n%s\n%t", hex.EncodeToString(p[:]), r.Dynamic)
+	}
+	return []byte(m)
 }
 
 // Sign fills PubKey, TS and Sig.
@@ -54,10 +63,13 @@ func (r *Request) Verify() error {
 
 // Response is what the registry returns.
 type Response struct {
-	Status  Status    `json:"status,omitempty"`
-	Message string    `json:"message,omitempty"`
-	Token   string    `json:"token,omitempty"`
-	Expires time.Time `json:"expires,omitempty"`
-	Cert    string    `json:"cert,omitempty"` // PEM chain
-	Error   string    `json:"error,omitempty"`
+	Status           Status    `json:"status,omitempty"`
+	Message          string    `json:"message,omitempty"`
+	Token            string    `json:"token,omitempty"`
+	Expires          time.Time `json:"expires,omitempty"`
+	Cert             string    `json:"cert,omitempty"`    // PEM chain
+	Dynamic          bool      `json:"dynamic,omitempty"` // approved to run an app
+	Purpose          string    `json:"purpose,omitempty"`
+	DynamicRequested bool      `json:"dynamic_requested,omitempty"`
+	Error            string    `json:"error,omitempty"`
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	_ "embed"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -17,21 +18,47 @@ import (
 	"net/http"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 
 	"github.com/miekg/dns"
 
+	"selfnet/internal/hostcmd"
 	"selfnet/internal/install"
 	"selfnet/internal/relay"
 	"selfnet/internal/resolver"
 	"selfnet/internal/trust"
 )
 
+const helpText = `Selfnet — an internet namespace of its own.
+
+  selfnet panel                         open the control panel
+  selfnet claim mysite.lige             request a name (or a whole new ending)
+  selfnet status mysite.lige            pending / active / rejected
+  selfnet serve mysite.lige ./folder    publish a folder once approved
+  selfnet claim app.lige -dynamic -purpose "what it is"
+  selfnet serve app.lige http://127.0.0.1:3000   publish an app (dynamic sites)
+
+Setup:
+  install / uninstall                   (as root / Administrator)
+  run                                   run the resolver in the foreground
+`
 
 func main() {
 	cmd := defaultCommand()
+	switch strings.TrimSuffix(strings.ToLower(filepath.Base(os.Args[0])), ".exe") {
+	case "selfnet", "selfnet-host":
+		cmd = "help" // typed in a terminal: never start a second resolver
+	}
+	if len(os.Args) > 1 && slices.Contains(hostcmd.Commands, os.Args[1]) {
+		hostcmd.Main("selfnet", os.Args[1:])
+		return
+	}
 	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "-") {
 		cmd = "run"
 	}
@@ -53,7 +80,12 @@ func main() {
 		}
 	case "install":
 		check(install.Install(trust.RootPEM, trust.Namespaces(), os.Stdout))
-		fmt.Println("Selfnet installed. Restart your browser and open https://hello.selfnet")
+		fmt.Println("Selfnet installed. Restart your browser and open https://registry.selfnet")
+		fmt.Println("Control panel: http://127.0.0.1:5380  ·  try: selfnet help")
+	case "panel":
+		openPanel()
+	case "help", "-h", "--help":
+		fmt.Print(helpText)
 	case "uninstall":
 		check(install.Uninstall(os.Stdout))
 	case "sync-dns":
@@ -68,7 +100,7 @@ func main() {
 		resp.Body.Close()
 		check(install.SyncDNS(st.Namespaces, os.Stdout))
 	default:
-		fmt.Fprintln(os.Stderr, "usage: selfnet-resolver [run [flags] | install | uninstall]")
+		fmt.Fprint(os.Stderr, helpText)
 		os.Exit(2)
 	}
 }
@@ -143,7 +175,7 @@ func runResolver() {
 		go func() { errc <- srv.ListenAndServe() }()
 	}
 	if *control != "" {
-		go func() { errc <- http.ListenAndServe(*control, controlAPI(r, *upstream, *nodes)) }()
+		go func() { errc <- http.ListenAndServe(*control, controlAPI(r, *upstream, *nodes, *control)) }()
 	}
 	log.Printf("selfnet-resolver: DNS on %s, namespaces %v, nodes %s, upstream %s",
 		*listen, r.Namespaces(), *nodes, *upstream)
@@ -186,20 +218,87 @@ func splitList(s string) []string {
 	return out
 }
 
-// controlAPI is bound to localhost only; the future GUI talks to it.
-func controlAPI(r *resolver.Resolver, upstream, nodes string) http.Handler {
+// controlAPI is bound to localhost only: the control panel and status API.
+// Requests must name this address in Host (no DNS rebinding), and changes
+// need the X-Selfnet header, which other websites can't send without a
+// CORS preflight that we never approve.
+func controlAPI(r *resolver.Resolver, upstream, nodes, addr string) http.Handler {
 	mux := http.NewServeMux()
 	status := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		last, serr := syncState()
+		m := map[string]any{
 			"enabled": r.Enabled(), "namespaces": r.Namespaces(),
-			"selfnet_nodes": splitList(nodes), "upstream": upstream,
-		})
+			"selfnet_nodes": splitList(nodes), "upstream": upstream, "version": version,
+			"sync_error": serr,
+		}
+		if !last.IsZero() {
+			m["last_sync"] = last
+		}
+		_ = json.NewEncoder(w).Encode(m)
 	}
 	mux.HandleFunc("GET /status", status)
 	mux.HandleFunc("POST /enable", func(w http.ResponseWriter, q *http.Request) { r.SetEnabled(true); status(w, q) })
 	mux.HandleFunc("POST /disable", func(w http.ResponseWriter, q *http.Request) { r.SetEnabled(false); status(w, q) })
-	return mux
+	mux.HandleFunc("GET /{$}", asset("text/html; charset=utf-8", panelHTML))
+	mux.HandleFunc("GET /panel.js", asset("text/javascript; charset=utf-8", panelJS))
+	mux.HandleFunc("GET /panel.css", asset("text/css; charset=utf-8", panelCSS))
+	_, port, _ := net.SplitHostPort(addr)
+	allowed := map[string]bool{addr: true, "127.0.0.1:" + port: true, "localhost:" + port: true}
+	return http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if !allowed[q.Host] {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if q.Method != http.MethodGet && q.Header.Get("X-Selfnet") != "1" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		mux.ServeHTTP(w, q)
+	})
+}
+
+//go:embed panel.html
+var panelHTML []byte
+
+//go:embed panel.js
+var panelJS []byte
+
+//go:embed panel.css
+var panelCSS []byte
+
+func asset(ct string, b []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", ct)
+		w.Write(b)
+	}
+}
+
+// version is set at build time (scripts/release.sh).
+var version = "dev"
+
+var (
+	syncMu   sync.Mutex
+	syncLast time.Time
+	syncErr  string
+)
+
+func setSync(err error) {
+	syncMu.Lock()
+	defer syncMu.Unlock()
+	if err != nil {
+		syncErr = err.Error()
+		return
+	}
+	syncLast, syncErr = time.Now(), ""
+}
+
+func syncState() (time.Time, string) {
+	syncMu.Lock()
+	defer syncMu.Unlock()
+	return syncLast, syncErr
 }
 
 // syncEndings keeps the routed endings in step with the registry, so new
@@ -221,6 +320,7 @@ func syncEndings(r *resolver.Resolver, f *relay.Forwarder, pool *x509.CertPool, 
 			}
 		}
 		list, err := fetchEndings(reg)
+		setSync(err)
 		if err != nil {
 			log.Printf("endings: %v (keeping %v)", err, r.Namespaces())
 			wait = time.Minute
@@ -266,4 +366,21 @@ func updateReal() (int, error) {
 		return 0, fmt.Errorf("IANA list unavailable")
 	}
 	return trust.AddReal(string(b)), nil
+}
+
+const panelURL = "http://127.0.0.1:5380/"
+
+func openPanel() {
+	var c *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		c = exec.Command("rundll32", "url.dll,FileProtocolHandler", panelURL)
+	case "darwin":
+		c = exec.Command("open", panelURL)
+	default:
+		c = exec.Command("xdg-open", panelURL)
+	}
+	if c.Start() != nil {
+		fmt.Println("Open", panelURL, "in your browser.")
+	}
 }

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Selfnet
+Comment=Selfnet control panel
+Exec=xdg-open http://127.0.0.1:5380/
+Icon=network-workgroup
+Categories=Network;

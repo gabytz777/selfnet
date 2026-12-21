@@ -75,25 +75,39 @@ func main() {
 		log.Printf("selfnet-registry: %s, open endings %s", *listen, *nsList)
 		log.Fatal(srv.ListenAndServeTLS("", ""))
 	case "pending", "list":
-		only := registry.Status("")
+		list := st.List("")
 		if cmd == "pending" {
-			only = registry.Pending
+			list = st.Waiting()
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "NAME\tSTATUS\tREQUESTED\tEXPIRES\tOWNER KEY")
-		for _, d := range st.List(only) {
+		fmt.Fprintln(tw, "NAME\tSTATUS\tKIND\tREQUESTED\tEXPIRES\tOWNER KEY")
+		for _, d := range list {
 			exp := ""
 			if !d.Expires.IsZero() {
 				exp = d.Expires.Format("2006-01-02")
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%.12s…\n", d.Name, d.Status, d.Requested.Format("2006-01-02 15:04"), exp, d.Owner)
+			kind := "static"
+			switch {
+			case registry.IsEnding(d.Name):
+				kind = "ending"
+			case d.Dynamic:
+				kind = "dynamic"
+			case d.DynamicRequested:
+				kind = "WANTS DYNAMIC"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%.12s…\n", d.Name, d.Status, kind, d.Requested.Format("2006-01-02 15:04"), exp, d.Owner)
 		}
 		tw.Flush()
-	case "approve", "reject", "suspend", "restore", "delete":
+		for _, d := range list {
+			if d.Purpose != "" {
+				fmt.Printf("  %s: %s\n", d.Name, d.Purpose)
+			}
+		}
+	case "approve", "reject", "suspend", "restore", "delete", "static":
 		note := strings.Join(fs.Args()[min(1, fs.NArg()):], " ")
 		check(st.Decide(arg(0), cmd, note))
 		publish()
-		past := map[string]string{"approve": "approved", "reject": "rejected", "suspend": "suspended", "restore": "restored", "delete": "deleted"}
+		past := map[string]string{"approve": "approved", "reject": "rejected", "suspend": "suspended", "restore": "restored", "delete": "deleted", "static": "set to static files only"}
 		fmt.Printf("%s: %s\n", arg(0), past[cmd])
 	case "log":
 		b, _ := os.ReadFile(filepath.Join(*dir, "log.jsonl"))
@@ -104,7 +118,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: selfnet-registry serve | pending | list | approve NAME | reject NAME [reason] | suspend NAME [reason] | restore NAME | delete NAME | log")
+	fmt.Fprintln(os.Stderr, "usage: selfnet-registry serve | pending | list | approve NAME | reject NAME [reason] | suspend NAME [reason] | restore NAME | static NAME [reason] | delete NAME | log")
 	os.Exit(2)
 }
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -16,7 +17,7 @@ import (
 )
 
 // defaultCommand is what a double-click does: open the setup.
-func defaultCommand() string { return "setup" }
+func defaultCommand() string { return "setup" } // SelfnetSetup.exe double-clicked
 
 // elevate relaunches this exe with a UAC prompt. It returns true if the
 // elevated copy was started (the caller should then exit).
@@ -71,8 +72,11 @@ func setup() {
 	if err := install.Install(trust.RootPEM, trust.Namespaces(), os.Stdout); err != nil {
 		fmt.Println("\nSetup failed:", err)
 	} else {
-		fmt.Println("\nDone! Restart your browser and open https://hello.selfnet")
+		fmt.Println("\nDone! Restart your browser and open https://registry.selfnet")
+		fmt.Println("Selfnet is in your Start menu, and 'selfnet' works in any new terminal.")
 		fmt.Println("To remove: Settings → Apps → Selfnet Resolver → Uninstall.")
+		time.Sleep(2 * time.Second) // let the service answer before opening the panel
+		openPanel()
 	}
 	pause()
 }

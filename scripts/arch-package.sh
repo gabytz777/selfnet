@@ -18,6 +18,7 @@ docker run --rm -v "$W:/build" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e 
   # Smoke test: install the x86_64 package and check the root is trusted.
   pacman -U --noconfirm /build/selfnet-resolver-*-x86_64.pkg.tar.zst 2>&1 | grep -v -i "systemctl\|system has not been booted\|failed to connect" || true
   /usr/bin/selfnet-resolver run -h 2>&1 | grep -q forward-ip
+  /usr/bin/selfnet help | grep -q "selfnet claim"
   trust list | grep -q "Selfnet Root CA"
   echo "smoke test passed"
   chown -R "$HOST_UID:$HOST_GID" /build

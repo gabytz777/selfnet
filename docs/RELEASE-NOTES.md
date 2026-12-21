@@ -8,7 +8,7 @@
 | Linux | `selfnet-resolver-linux-amd64` → `sudo ./selfnet-resolver-linux-amd64 install` |
 | Arch Linux | `selfnet-resolver-*-x86_64.pkg.tar.zst` → `sudo pacman -U selfnet-resolver-*.pkg.tar.zst` |
 
-**Want to host a site?** Also get `selfnet-host` for your system and read [HOSTING.md](https://github.com/REPO/blob/main/docs/HOSTING.md).
+**Want to host a site?** The installers include the `selfnet` command (standalone: `selfnet-host`) and read [HOSTING.md](https://github.com/REPO/blob/main/docs/HOSTING.md).
 
 **Running your own network?** The `selfnet-relay`, `selfnet-root`, `selfnet-registry` and `selfnet-ca` files. See [OPERATORS.md](https://github.com/REPO/blob/main/docs/OPERATORS.md).
 

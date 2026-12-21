@@ -5,6 +5,7 @@ post_install() {
   if systemctl is-active --quiet systemd-resolved; then
     systemctl restart systemd-resolved
     echo "Selfnet is on. Restart your browser and open https://registry.selfnet"
+    echo "Control panel: Selfnet in your app menu. Command: selfnet help"
   else
     echo "Selfnet needs systemd-resolved:"
     echo "  sudo systemctl enable --now systemd-resolved"

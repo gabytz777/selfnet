@@ -43,6 +43,12 @@ type Domain struct {
 	Expires   time.Time `json:"expires,omitempty"`
 	Token     string    `json:"token,omitempty"` // relay token, never public
 	Note      string    `json:"note,omitempty"`
+	// Purpose is the owner's description of what the site hosts.
+	Purpose string `json:"purpose,omitempty"`
+	// Dynamic: approved to run an app (not just static files).
+	// DynamicRequested: waiting for an admin to approve that.
+	Dynamic          bool `json:"dynamic,omitempty"`
+	DynamicRequested bool `json:"dynamic_requested,omitempty"`
 }
 
 // Config is the registry's policy.
@@ -190,8 +196,33 @@ func short(key string) string {
 }
 
 // Request records a new pending name for owner.
-func (s *Store) Request(name, owner string) error {
-	name, err := s.Cfg.CheckName(name)
+func (s *Store) Request(name, owner string) error { return s.RequestWith(name, owner, "", false) }
+
+// MaxPurpose limits the description of what a site hosts.
+const MaxPurpose = 500
+
+func checkPurpose(purpose string, dynamic bool) (string, error) {
+	purpose = strings.TrimSpace(purpose)
+	if len(purpose) > MaxPurpose {
+		return "", fmt.Errorf("keep the description under %d characters", MaxPurpose)
+	}
+	if dynamic && len(purpose) < 10 {
+		return "", errors.New("a dynamic site must say what it will host (at least a sentence)")
+	}
+	return purpose, nil
+}
+
+// RequestWith records a new pending name, with what it will host and
+// whether it will run an app (dynamic), which the admin approves too.
+func (s *Store) RequestWith(name, owner, purpose string, dynamic bool) error {
+	purpose, err := checkPurpose(purpose, dynamic)
+	if err != nil {
+		return err
+	}
+	if dynamic && IsEnding(strings.ToLower(strings.Trim(name, ". "))) {
+		return errors.New("endings can't be dynamic; request a name under one")
+	}
+	name, err = s.Cfg.CheckName(name)
 	if err != nil {
 		return err
 	}
@@ -219,7 +250,8 @@ func (s *Store) Request(name, owner string) error {
 		if pending >= s.Cfg.MaxPending {
 			return fmt.Errorf("you already have %d requests waiting", pending)
 		}
-		st.Domains[name] = &Domain{Name: name, Owner: owner, Status: Pending, Requested: time.Now().UTC()}
+		st.Domains[name] = &Domain{Name: name, Owner: owner, Status: Pending, Requested: time.Now().UTC(),
+			Purpose: purpose, DynamicRequested: dynamic}
 		return nil
 	})
 	if err == nil {
@@ -265,15 +297,24 @@ func (s *Store) Decide(name, action, note string) error {
 		now := time.Now().UTC()
 		switch action {
 		case "approve":
+			if d.Status == Active && d.DynamicRequested {
+				d.Dynamic, d.DynamicRequested = true, false
+				break
+			}
 			if d.Status != Pending {
 				return fmt.Errorf("%s is %s, not pending", name, d.Status)
 			}
 			d.Status, d.Token, d.Expires = Active, newToken(), now.Add(s.Cfg.Term)
+			d.Dynamic, d.DynamicRequested = d.DynamicRequested, false
 			if IsEnding(name) {
 				// Endings don't expire and have no site of their own.
 				d.Token, d.Expires = "", now.AddDate(100, 0, 0)
 			}
 		case "reject":
+			if d.Status == Active && d.DynamicRequested {
+				d.DynamicRequested = false
+				break
+			}
 			if d.Status != Pending {
 				return fmt.Errorf("%s is %s, not pending", name, d.Status)
 			}
@@ -288,6 +329,11 @@ func (s *Store) Decide(name, action, note string) error {
 				return fmt.Errorf("%s is %s, not suspended", name, d.Status)
 			}
 			d.Status = Active
+		case "static":
+			if !d.Dynamic && !d.DynamicRequested {
+				return fmt.Errorf("%s is already static", name)
+			}
+			d.Dynamic, d.DynamicRequested = false, false
 		case "delete":
 			delete(st.Domains, name)
 			return nil
@@ -340,6 +386,54 @@ func (s *Store) open(st *state, ns string) bool {
 		}
 	}
 	return false
+}
+
+// Describe updates what an active site hosts; asking for dynamic puts it
+// back in front of the admin.
+func (s *Store) Describe(name, owner, purpose string, dynamic bool) error {
+	purpose, err := checkPurpose(purpose, dynamic)
+	if err != nil {
+		return err
+	}
+	err = s.Update(func(st *state) error {
+		d, ok := st.Domains[name]
+		if !ok || d.Owner != owner {
+			return fmt.Errorf("you have no request for %s", name)
+		}
+		if IsEnding(name) {
+			return errors.New("endings can't be dynamic")
+		}
+		d.Purpose = purpose
+		switch {
+		case dynamic && d.Status == Pending:
+			d.DynamicRequested = true
+		case dynamic && !d.Dynamic:
+			d.DynamicRequested = true
+		case !dynamic:
+			d.Dynamic, d.DynamicRequested = false, false
+		}
+		return nil
+	})
+	if err == nil {
+		act := "described"
+		if dynamic {
+			act = "asked for dynamic"
+		}
+		s.logEvent(Event{Action: act, Name: name, By: "owner:" + short(owner), Detail: purpose})
+	}
+	return err
+}
+
+// Waiting lists what needs an admin: pending requests and active sites
+// that asked to become dynamic.
+func (s *Store) Waiting() []Domain {
+	var out []Domain
+	for _, d := range s.List("") {
+		if d.Status == Pending || (d.Status == Active && d.DynamicRequested) {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 func newToken() string {

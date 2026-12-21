@@ -18,11 +18,11 @@ import (
 
 // Resolver is a dns.Handler that dispatches by namespace.
 type Resolver struct {
-	ns         atomic.Pointer[[]string] // FQDNs, e.g. "selfnet."
-	Selfnet    Exchanger // Selfnet DNS nodes (usually a *Failover)
-	Upstream   Exchanger // conventional DNS (DoH, DoT or plain)
-	Cache      *Cache
-	Timeout    time.Duration
+	ns       atomic.Pointer[[]string] // FQDNs, e.g. "selfnet."
+	Selfnet  Exchanger                // Selfnet DNS nodes (usually a *Failover)
+	Upstream Exchanger                // conventional DNS (DoH, DoT or plain)
+	Cache    *Cache
+	Timeout  time.Duration
 	// LocalIP, when set, replaces the addresses in Selfnet A answers so
 	// browsers connect to the local tunnel forwarder (AAAA answers are
 	// dropped). Used when the relay is only reachable through a tunnel.

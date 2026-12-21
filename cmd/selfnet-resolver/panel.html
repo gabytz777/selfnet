@@ -1,0 +1,33 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Selfnet</title>
+<link rel="stylesheet" href="/panel.css"></head><body><main>
+<header><h1>Selfnet</h1><span id="ver" class="muted"></span></header>
+<section class="card big">
+  <div><div id="state" class="state">…</div><div id="detail" class="muted"></div></div>
+  <button id="toggle" hidden></button>
+</section>
+<section class="card">
+  <h2>Connection</h2>
+  <p id="conn" class="muted">…</p>
+</section>
+<section class="card">
+  <h2>Endings on this device</h2>
+  <p id="endings"></p>
+  <p class="muted small">New endings approved in the registry appear here within about 10 minutes, with nothing to update.</p>
+</section>
+<section class="card">
+  <h2>Go</h2>
+  <ul class="links">
+    <li><a href="https://registry.selfnet" target="_blank" rel="noopener">registry.selfnet</a> — every site, and request your own name</li>
+    <li><a href="https://hello.selfnet" target="_blank" rel="noopener">hello.selfnet</a> — test page</li>
+  </ul>
+</section>
+<section class="card">
+  <h2>Host a site</h2>
+  <p>In a terminal:</p>
+  <pre>selfnet claim mysite.lige
+selfnet serve mysite.lige ./my-folder</pre>
+  <p class="muted small">Running an app instead of files? <code>selfnet claim mysite.lige -dynamic -purpose "what it is"</code>, then <code>selfnet serve mysite.lige http://127.0.0.1:3000</code> once it's approved.</p>
+</section>
+<script src="/panel.js"></script>
+</main></body></html>

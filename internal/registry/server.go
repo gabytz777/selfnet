@@ -2,6 +2,7 @@ package registry
 
 import (
 	"crypto/x509"
+	_ "embed"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -37,6 +38,8 @@ func (s *Server) Handler() http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /{$}", s.page)
+	mux.HandleFunc("GET /app.js", static("text/javascript; charset=utf-8", appJS))
+	mux.HandleFunc("GET /style.css", static("text/css; charset=utf-8", styleCSS))
 	return mux
 }
 
@@ -66,7 +69,7 @@ func (s *Server) api(w http.ResponseWriter, hr *http.Request) {
 	}
 	switch req.Kind {
 	case "claim":
-		if err := s.Store.Request(name, req.PubKey); err != nil {
+		if err := s.Store.RequestWith(name, req.PubKey, req.Purpose, req.Dynamic); err != nil {
 			reply(w, 409, Response{Error: err.Error()})
 			return
 		}
@@ -83,11 +86,23 @@ func (s *Server) api(w http.ResponseWriter, hr *http.Request) {
 			reply(w, 404, Response{Error: "you have no request for " + name})
 			return
 		}
-		r := Response{Status: d.Status, Expires: d.Expires, Message: d.Note}
+		r := Response{Status: d.Status, Expires: d.Expires, Message: d.Note,
+			Dynamic: d.Dynamic, DynamicRequested: d.DynamicRequested, Purpose: d.Purpose}
 		if d.Status == Active {
 			r.Token = d.Token
 		}
 		reply(w, 200, r)
+
+	case "describe":
+		if err := s.Store.Describe(name, req.PubKey, req.Purpose, req.Dynamic); err != nil {
+			reply(w, 409, Response{Error: err.Error()})
+			return
+		}
+		msg := "Description saved."
+		if req.Dynamic {
+			msg = "Saved. An admin will review the dynamic request; check back with status."
+		}
+		reply(w, 200, Response{Message: msg})
 
 	case "cert":
 		d, ok := s.Store.Get(name)
@@ -142,13 +157,15 @@ type publicDomain struct {
 	Status  Status    `json:"status"`
 	Expires time.Time `json:"expires,omitempty"`
 	Site    bool      `json:"site"` // false for an ending
+	Purpose string    `json:"purpose,omitempty"`
+	Dynamic bool      `json:"dynamic,omitempty"`
 }
 
 func (s *Server) public() []publicDomain {
 	var out []publicDomain
 	for _, d := range s.Store.List("") {
 		if d.Status == Active || d.Status == Pending || d.Status == Suspended {
-			out = append(out, publicDomain{d.Name, d.Status, d.Expires, !IsEnding(d.Name)})
+			out = append(out, publicDomain{d.Name, d.Status, d.Expires, !IsEnding(d.Name), d.Purpose, d.Dynamic})
 		}
 	}
 	return out
@@ -166,21 +183,32 @@ func (s *Server) domains(w http.ResponseWriter, _ *http.Request) {
 	json.NewEncoder(w).Encode(s.public())
 }
 
-var pageTmpl = template.Must(template.New("p").Parse(`<!DOCTYPE html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Selfnet Registry</title>
-<style>body{font-family:system-ui,sans-serif;max-width:46em;margin:3em auto;padding:0 1em;line-height:1.5}
-table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.3em .6em;border-bottom:1px solid #ddd}
-code{background:#f3f3f3;padding:.1em .3em;border-radius:3px}.pending{color:#a60}.suspended{color:#b00}</style></head><body>
-<h1>Selfnet Registry</h1>
-<p>Open endings: {{range .NS}}<code>.{{.}}</code> {{end}}</p>
-<p>Request a name with <code>selfnet-host claim mysite.{{index .NS 0}}</code>, or a whole new ending with <code>selfnet-host claim myending</code>. Every request is reviewed by an admin.
-Names last a year and renew automatically while the site is online. Every change is public: <a href="/v1/log">log</a>.</p>
-<h2>Domains</h2><table><tr><th>Name</th><th>Status</th><th>Expires</th></tr>
-{{range .Domains}}<tr><td>{{if and (eq .Status "active") .Site}}<a href="https://{{.Name}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td>
-<td class="{{.Status}}">{{.Status}}</td><td>{{if not .Expires.IsZero}}{{.Expires.Format "2006-01-02"}}{{end}}</td></tr>{{end}}
-</table></body></html>`))
+//go:embed web/page.html
+var pageHTML string
+
+//go:embed web/app.js
+var appJS []byte
+
+//go:embed web/style.css
+var styleCSS []byte
+
+var pageTmpl = template.Must(template.New("p").Parse(pageHTML))
+
+// Strict CSP: only our own script, no inline code, so a site name or
+// description can never run as script.
+const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+func static(ct string, b []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Cache-Control", "max-age=300")
+		w.Write(b)
+	}
+}
 
 func (s *Server) page(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", csp)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	pageTmpl.Execute(w, map[string]any{"NS": s.Store.Endings(), "Domains": s.public()})
 }

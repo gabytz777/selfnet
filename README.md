@@ -5,7 +5,7 @@
 Selfnet gives websites addresses like `https://mysite.selfnet` or `https://mysite.lige`, outside the ICANN DNS system and without hosting companies. Anyone can also request a whole new ending (`.whatever`), and once it's approved it works on every device with no update. Anyone can host a site from their own computer, even behind CGNAT or a phone hotspot, and visitors only need the Selfnet resolver.
 
 - **Visitors:** install the resolver and open `.selfnet` sites in a normal browser, with a padlock. Normal internet use is untouched.
-- **Site owners:** `selfnet-host claim mysite.lige`, wait for approval, then `selfnet-host serve mysite.lige ./folder`. No public IP, port forwarding or VPN needed.
+- **Site owners:** `selfnet claim mysite.lige` (or the form on registry.selfnet), wait for approval, then `selfnet serve mysite.lige ./folder`, or point it at an app. No public IP, port forwarding or VPN needed.
 - **Operators:** one small server (or a home machine with a free UDP tunnel) runs the relay, the root DNS and the registry.
 
 > Status: working prototype. It runs end to end on Linux. Windows is built but needs more real-world testing. An Android app is in progress.
@@ -20,7 +20,7 @@ Get the file for your device from **[Releases](../../releases)**. The resolver i
 | **Linux** (systemd-resolved) | `selfnet-resolver-linux-amd64` / `-arm64` | `sudo apt install libnss3-tools` then `sudo ./selfnet-resolver-linux-amd64 install`. Remove with `sudo selfnet-resolver uninstall`. |
 | **Arch Linux** | `selfnet-resolver-*-x86_64.pkg.tar.zst` (or `-aarch64`) | `sudo pacman -U selfnet-resolver-*.pkg.tar.zst`. Remove with `sudo pacman -R selfnet-resolver`. Needs systemd-resolved. |
 
-Then open **https://registry.selfnet** to see every registered site.
+Then open **https://registry.selfnet** to see every registered site. The installer also adds **Selfnet** to your Start or app menu (a control panel with an on/off switch, connection status and endings, at http://127.0.0.1:5380) and the `selfnet` command to your PATH.
 
 What the installer changes, and nothing else:
 - a background service
@@ -32,10 +32,12 @@ What the installer changes, and nothing else:
 See **[docs/HOSTING.md](docs/HOSTING.md)**. Short version:
 
 ```bash
-selfnet-host claim mysite.lige          # request a name (reviewed by an admin)
-selfnet-host status mysite.lige         # pending → active
-selfnet-host serve mysite.lige ./site   # publish a folder, plus -sub blog=./blog for subdomains
-selfnet-host claim myending             # or request a whole new ending
+selfnet claim mysite.lige          # request a name (reviewed by an admin), or use the form on registry.selfnet
+selfnet status mysite.lige         # pending → active
+selfnet serve mysite.lige ./site   # publish a folder, plus -sub blog=./blog for subdomains
+selfnet claim myending             # or request a whole new ending
+selfnet claim app.lige -dynamic -purpose "what it runs"   # an app instead of files
+selfnet serve app.lige http://127.0.0.1:3000
 ```
 
 ## How it works
@@ -49,7 +51,7 @@ selfnet-host claim myending             # or request a whole new ending
                          └─ one QUIC connection (UDP) ──► relay
                                                            ├─ ns1.selfnet      root DNS over TLS
                                                            ├─ registry.selfnet registry
-                                                           └─ mysite.lige ◄── QUIC ── selfnet-host (owner's computer)
+                                                           └─ mysite.lige ◄── QUIC ── selfnet (owner's computer)
 ```
 
 - **Only outgoing UDP**, for visitors and site owners alike. The relay can sit behind a free UDP tunnel.
@@ -63,8 +65,8 @@ selfnet-host claim myending             # or request a whole new ending
 
 | Path | What |
 |---|---|
-| `cmd/selfnet-resolver` | The resolver for visitors (Linux/Windows service, installer, Windows setup) |
-| `cmd/selfnet-host` | Site owners' tool: claim, status, serve |
+| `cmd/selfnet-resolver` | The `selfnet` program: resolver, control panel, installer, and the site-owner commands |
+| `internal/hostcmd`, `cmd/selfnet-host` | Site owners' commands (`selfnet claim/status/describe/serve`); `selfnet-host` is the standalone build |
 | `cmd/selfnet-relay` | QUIC relay (SNI passthrough, agent tunnels) |
 | `cmd/selfnet-root` | Root DNS server (DNS-over-TLS, one zone file per ending, live reload) |
 | `cmd/selfnet-registry` | Registry API, public page and admin commands |

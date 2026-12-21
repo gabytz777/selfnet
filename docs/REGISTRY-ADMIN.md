@@ -12,7 +12,10 @@ cd ~/selfnet
 ./selfnet-registry approve mysite.lige
 ./selfnet-registry reject  mysite.lige "name too close to an existing site"
 ./selfnet-registry list                             # everything
+./selfnet-registry static mysite.lige "not what was described"   # take away app permission
 ```
+
+`pending` also lists active sites that asked to run an app (KIND `WANTS DYNAMIC`), with the owner's description underneath. `approve` grants it, `reject` keeps the site static. Read the description: approve only apps you're comfortable relaying, and suspend sites that run something else.
 
 Approving a name takes effect within seconds: DNS records, the relay token and certificate issuing all switch on automatically. Approving an ending (a request without a dot, like `coolstuff`) opens it for names; resolvers start routing it within about 10 minutes.
 

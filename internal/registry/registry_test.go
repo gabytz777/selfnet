@@ -189,3 +189,48 @@ func TestEndings(t *testing.T) {
 		t.Fatalf("tokens: %s", tok)
 	}
 }
+
+func TestDynamic(t *testing.T) {
+	s := &Store{Cfg: Config{Dir: t.TempDir(), Namespaces: []string{"lige"}, Reserved: DefaultReserved,
+		RelayIP: "192.0.2.1", MaxPending: 3, Term: time.Hour}}
+	if err := s.RequestWith("app.lige", "k1", "", true); err == nil {
+		t.Fatal("dynamic without purpose accepted")
+	}
+	if err := s.RequestWith("app.lige", "k1", "a chat server for my friends", true); err != nil {
+		t.Fatal(err)
+	}
+	s.Decide("app.lige", "approve", "")
+	if d, _ := s.Get("app.lige"); !d.Dynamic || d.DynamicRequested {
+		t.Fatalf("approve should grant dynamic: %+v", d)
+	}
+	// A static site asking later shows up for review again.
+	s.RequestWith("blog.lige", "k2", "", false)
+	s.Decide("blog.lige", "approve", "")
+	if err := s.Describe("blog.lige", "k1", "my game server panel", true); err == nil {
+		t.Fatal("someone else's key changed the site")
+	}
+	if err := s.Describe("blog.lige", "k2", "my game server panel", true); err != nil {
+		t.Fatal(err)
+	}
+	if w := s.Waiting(); len(w) != 1 || w[0].Name != "blog.lige" {
+		t.Fatalf("waiting: %+v", w)
+	}
+	s.Decide("blog.lige", "approve", "")
+	if d, _ := s.Get("blog.lige"); !d.Dynamic || d.Status != Active {
+		t.Fatalf("%+v", d)
+	}
+	s.Decide("blog.lige", "static", "")
+	if d, _ := s.Get("blog.lige"); d.Dynamic {
+		t.Fatal("static did not revoke")
+	}
+}
+
+func TestSignatureCoversPurpose(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(nil)
+	r := Request{Kind: "claim", Name: "x.lige", Purpose: "files", Dynamic: false}
+	r.Sign(key)
+	r.Dynamic = true
+	if r.Verify() == nil {
+		t.Fatal("tampered dynamic flag verified")
+	}
+}
