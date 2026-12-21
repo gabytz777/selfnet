@@ -43,17 +43,12 @@ func (r *Resolver) SetEnabled(on bool) { r.enabled.Store(on) }
 func (r *Resolver) Enabled() bool      { return r.enabled.Load() }
 
 // SetNamespaces replaces the endings routed to Selfnet (e.g. after
-// fetching the registry's list). Real internet endings are always dropped,
-// so a hostile list can never take over .com.
+// fetching the registry's list). Real internet endings and anything that
+// isn't a plain DNS label are always dropped, so a hostile list can never
+// take over .com or smuggle text into the OS DNS configuration.
 func (r *Resolver) SetNamespaces(list []string) {
-	seen := map[string]bool{}
 	var out []string
-	for _, n := range list {
-		n = strings.ToLower(strings.Trim(strings.TrimSpace(n), "."))
-		if n == "" || strings.Contains(n, ".") || seen[n] || trust.IsReal(n) {
-			continue
-		}
-		seen[n] = true
+	for _, n := range trust.CleanEndings(list) {
 		out = append(out, dns.Fqdn(n))
 	}
 	sort.Strings(out)

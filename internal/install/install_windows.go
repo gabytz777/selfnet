@@ -18,6 +18,8 @@ import (
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
+
+	"selfnet/internal/trust"
 )
 
 const (
@@ -235,8 +237,11 @@ func Installed() bool {
 // The service runs as LocalSystem, so it calls this itself when the
 // registry announces new endings.
 func SyncDNS(namespaces []string, out io.Writer) error {
+	// Endings are pasted into a script run as LocalSystem: only strict
+	// labels (no quotes, spaces or dots) may get in.
+	namespaces = trust.CleanEndings(namespaces)
 	if len(namespaces) == 0 {
-		return errors.New("no endings")
+		return errors.New("no valid endings")
 	}
 	var want []string
 	for _, ns := range namespaces {

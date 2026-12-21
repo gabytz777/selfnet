@@ -246,3 +246,10 @@ func TestSetNamespacesDropsReal(t *testing.T) {
 		t.Fatal("routing wrong")
 	}
 }
+
+func TestSetNamespacesDropsUnsafeEndings(t *testing.T) {
+	r := New([]string{"selfnet", "x';Start-Process calc;'", "a b", "com", "lige", "x\ny"}, nil, nil)
+	if got := strings.Join(r.Namespaces(), ","); got != "lige,selfnet" {
+		t.Fatalf("got %s", got)
+	}
+}
