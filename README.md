@@ -18,6 +18,7 @@ Get the file for your device from **[Releases](../../releases)**. The resolver i
 |---|---|---|
 | **Windows 10/11** | `SelfnetSetup.exe` | Double-click and accept the admin prompt. Remove it from Settings → Apps. |
 | **Linux** (systemd-resolved) | `selfnet-resolver-linux-amd64` / `-arm64` | `sudo apt install libnss3-tools` then `sudo ./selfnet-resolver-linux-amd64 install`. Remove with `sudo selfnet-resolver uninstall`. |
+| **Arch Linux** | `selfnet-resolver-*-x86_64.pkg.tar.zst` (or `-aarch64`) | `sudo pacman -U selfnet-resolver-*.pkg.tar.zst`. Remove with `sudo pacman -R selfnet-resolver`. Needs systemd-resolved. |
 
 Then open **https://registry.selfnet** to see every registered site.
 

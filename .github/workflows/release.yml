@@ -20,16 +20,30 @@ jobs:
       - run: GOOS=windows go vet ./cmd/selfnet-resolver ./cmd/selfnet-host
       - run: go test -race ./...
 
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
+  arch:
     needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with: { go-version-file: go.mod }
+      - name: Build release binaries
+        run: scripts/release.sh v0.0.0-ci
+      - name: Build Arch package in an Arch container
+        run: scripts/arch-package.sh v0.0.0-ci
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, arch]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
       - name: Build
-        run: scripts/release.sh "${GITHUB_REF_NAME}"
+        run: |
+          scripts/release.sh "${GITHUB_REF_NAME}"
+          scripts/arch-package.sh "${GITHUB_REF_NAME}"
       - name: Publish
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |

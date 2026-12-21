@@ -1,0 +1,33 @@
+post_install() {
+  update-ca-trust
+  systemctl daemon-reload
+  systemctl enable --now selfnet-resolver.service selfnet-dns-sync.timer
+  if systemctl is-active --quiet systemd-resolved; then
+    systemctl restart systemd-resolved
+    echo "Selfnet is on. Restart your browser and open https://registry.selfnet"
+  else
+    echo "Selfnet needs systemd-resolved:"
+    echo "  sudo systemctl enable --now systemd-resolved"
+    echo "  sudo ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf"
+  fi
+}
+
+post_upgrade() {
+  update-ca-trust
+  systemctl daemon-reload
+  systemctl restart selfnet-resolver.service
+  systemctl is-active --quiet systemd-resolved && systemctl restart systemd-resolved
+  true
+}
+
+pre_remove() {
+  systemctl disable --now selfnet-resolver.service selfnet-dns-sync.timer 2>/dev/null
+  true
+}
+
+post_remove() {
+  update-ca-trust
+  systemctl daemon-reload
+  systemctl is-active --quiet systemd-resolved && systemctl restart systemd-resolved
+  true
+}

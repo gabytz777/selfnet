@@ -6,6 +6,7 @@
 |---|---|
 | Windows | `SelfnetSetup.exe` (double-click) |
 | Linux | `selfnet-resolver-linux-amd64` → `sudo ./selfnet-resolver-linux-amd64 install` |
+| Arch Linux | `selfnet-resolver-*-x86_64.pkg.tar.zst` → `sudo pacman -U selfnet-resolver-*.pkg.tar.zst` |
 
 **Want to host a site?** Also get `selfnet-host` for your system and read [HOSTING.md](https://github.com/REPO/blob/main/docs/HOSTING.md).
 

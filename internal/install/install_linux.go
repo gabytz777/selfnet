@@ -22,7 +22,8 @@ const (
 	dropInPath = "/etc/systemd/resolved.conf.d/selfnet.conf"
 	syncUnit   = "/etc/systemd/system/selfnet-dns-sync.service"
 	syncTimer  = "/etc/systemd/system/selfnet-dns-sync.timer"
-	sysCAPath  = "/usr/local/share/ca-certificates/selfnet-root.crt"
+	sysCAPath  = "/usr/local/share/ca-certificates/selfnet-root.crt"         // Debian, Ubuntu
+	archCAPath = "/etc/ca-certificates/trust-source/anchors/selfnet-root.crt" // Arch, Fedora-style p11-kit
 	statePath  = "/var/lib/selfnet/install.json"
 	nick       = "Selfnet Root CA"
 	listenAddr = "127.0.0.1:5354"
@@ -39,6 +40,12 @@ type State struct {
 func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 	if os.Geteuid() != 0 {
 		return errors.New("run with sudo")
+	}
+	if exec.Command("systemctl", "is-active", "--quiet", "systemd-resolved").Run() != nil {
+		return errors.New(`Selfnet needs systemd-resolved, which isn't running. On Arch:
+    sudo systemctl enable --now systemd-resolved
+    sudo ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+then run this installer again`)
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -109,7 +116,13 @@ WantedBy=timers.target
 	fmt.Fprintln(out, "✓ resolver service running, *."+namespaces[0]+" routed to it")
 
 	// System store (curl, most CLI tools).
-	if err := os.WriteFile(sysCAPath, rootPEM, 0o644); err == nil {
+	if _, err := exec.LookPath("update-ca-trust"); err == nil {
+		// p11-kit (Arch): NSS uses the same store, so Chromium and Firefox
+		// trust it too.
+		if writeFile(archCAPath, string(rootPEM), 0o644) == nil && run("update-ca-trust") == nil {
+			fmt.Fprintln(out, "✓ root trusted in system store (p11-kit)")
+		}
+	} else if err := os.WriteFile(sysCAPath, rootPEM, 0o644); err == nil {
 		_ = run("update-ca-certificates")
 		fmt.Fprintln(out, "✓ root trusted in system store")
 	}
@@ -119,7 +132,7 @@ WantedBy=timers.target
 	if u, err := invokingUser(); err == nil {
 		st.Owner = u.Username
 		if _, err := exec.LookPath("certutil"); err != nil {
-			fmt.Fprintln(out, "! certutil missing (sudo apt install libnss3-tools): browsers will not trust Selfnet sites")
+			fmt.Fprintln(out, "! certutil missing (Debian/Ubuntu: sudo apt install libnss3-tools; Arch: sudo pacman -S nss): browsers may not trust Selfnet sites")
 		} else {
 			tmp, _ := os.CreateTemp("", "selfnet-root-*.crt")
 			tmp.Write(rootPEM)
@@ -157,6 +170,9 @@ func Uninstall(out io.Writer) error {
 	fmt.Fprintln(out, "✓ service removed, DNS restored")
 	if os.Remove(sysCAPath) == nil {
 		_ = run("update-ca-certificates", "--fresh")
+	}
+	if os.Remove(archCAPath) == nil {
+		_ = run("update-ca-trust")
 	}
 	if u, err := user.Lookup(st.Owner); err == nil {
 		for _, db := range st.NSSDBs {

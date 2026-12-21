@@ -1,0 +1,7 @@
+[Unit]
+Description=Selfnet: route new endings to the resolver
+After=selfnet-resolver.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/selfnet-resolver sync-dns

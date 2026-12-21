@@ -1,0 +1,9 @@
+[Unit]
+Description=Selfnet: check for new endings
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

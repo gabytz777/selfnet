@@ -1,0 +1,31 @@
+# Selfnet resolver for Arch Linux.
+# Built by scripts/arch-package.sh from release binaries; installs with
+#   sudo pacman -U selfnet-resolver-*.pkg.tar.zst
+pkgname=selfnet-resolver
+pkgver=${SELFNET_PKGVER:-0.0.0}
+pkgrel=1
+pkgdesc="Resolver for Selfnet, an independent internet namespace (.selfnet, .lige, ...)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/gabytz777/selfnet"
+license=('AGPL-3.0-or-later')
+depends=('systemd' 'ca-certificates' 'p11-kit')
+backup=('etc/systemd/resolved.conf.d/selfnet.conf')
+install=selfnet-resolver.install
+options=('!strip' '!debug')
+source=('selfnet-resolver.service' 'selfnet-dns-sync.service' 'selfnet-dns-sync.timer'
+        'selfnet.conf' 'selfnet-root.crt')
+source_x86_64=('selfnet-resolver-linux-amd64')
+source_aarch64=('selfnet-resolver-linux-arm64')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  local bin=selfnet-resolver-linux-amd64
+  [[ $CARCH == aarch64 ]] && bin=selfnet-resolver-linux-arm64
+  install -Dm755 "$srcdir/$bin" "$pkgdir/usr/bin/selfnet-resolver"
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" \
+    "$srcdir/selfnet-resolver.service" "$srcdir/selfnet-dns-sync.service" "$srcdir/selfnet-dns-sync.timer"
+  install -Dm644 "$srcdir/selfnet.conf" "$pkgdir/etc/systemd/resolved.conf.d/selfnet.conf"
+  install -Dm644 "$srcdir/selfnet-root.crt" "$pkgdir/etc/ca-certificates/trust-source/anchors/selfnet-root.crt"
+}
