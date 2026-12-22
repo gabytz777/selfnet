@@ -32,6 +32,11 @@ const (
 func installDir() string { return filepath.Join(os.Getenv("ProgramFiles"), "Selfnet") }
 func statePath() string  { return filepath.Join(os.Getenv("ProgramData"), "Selfnet", "install.json") }
 
+// EndingsFile is where the service keeps the last known endings. The
+// program folder goes away on uninstall, and only administrators and the
+// service can write there.
+func EndingsFile() string { return filepath.Join(installDir(), "endings.json") }
+
 type winState struct {
 	CertSerial string `json:"cert_serial"`
 }
@@ -123,8 +128,10 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 	fmt.Fprintln(out, "[OK] Program")
 	fmt.Fprintln(out, "[OK] Resolver service")
 
-	// NRPT: Windows' built-in per-namespace DNS routing.
-	if err := SyncDNS(namespaces, io.Discard); err != nil {
+	// NRPT: Windows' built-in per-namespace DNS routing. Endings approved
+	// since the last release stay routed; the service drops the ones that
+	// are gone when it hears from the registry.
+	if err := SyncDNS(namespaces, false, io.Discard); err != nil {
 		return fmt.Errorf("NRPT rule: %w", err)
 	}
 	fmt.Fprintln(out, "[OK] DNS routing for ."+strings.Join(namespaces, " .")+" (every other site is untouched)")
@@ -261,10 +268,10 @@ func Installed() bool {
 	return false
 }
 
-// SyncDNS makes the Selfnet NRPT rules match exactly these endings.
-// The service runs as LocalSystem, so it calls this itself when the
-// registry announces new endings.
-func SyncDNS(namespaces []string, out io.Writer) error {
+// SyncDNS adds NRPT rules for these endings, and with prune removes the
+// rules for any others. The service runs as LocalSystem, so it calls this
+// itself when the registry announces new endings.
+func SyncDNS(namespaces []string, prune bool, out io.Writer) error {
 	// Endings are pasted into a script run as LocalSystem: only strict
 	// labels (no quotes, spaces or dots) may get in.
 	namespaces = trust.CleanEndings(namespaces)
@@ -275,12 +282,16 @@ func SyncDNS(namespaces []string, out io.Writer) error {
 	for _, ns := range namespaces {
 		want = append(want, "'."+ns+"'")
 	}
+	remove := ""
+	if prune {
+		remove = `foreach ($r in $have) { if ($want -notcontains $r.Namespace[0]) { Remove-DnsClientNrptRule -Name $r.Name -Force; $changed = $true } }`
+	}
 	script := fmt.Sprintf(`$want = @(%s)
 $have = @(Get-DnsClientNrptRule | Where-Object Comment -eq '%s')
 $changed = $false
-foreach ($r in $have) { if ($want -notcontains $r.Namespace[0]) { Remove-DnsClientNrptRule -Name $r.Name -Force; $changed = $true } }
+%s
 foreach ($n in $want) { if (-not ($have | Where-Object { $_.Namespace -contains $n })) { Add-DnsClientNrptRule -Namespace $n -NameServers '127.0.0.1' -Comment '%s'; $changed = $true } }
-if ($changed) { Clear-DnsClientCache }`, strings.Join(want, ","), nrptComment, nrptComment)
+if ($changed) { Clear-DnsClientCache }`, strings.Join(want, ","), nrptComment, remove, nrptComment)
 	return ps(script)
 }
 

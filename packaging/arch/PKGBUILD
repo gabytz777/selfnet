@@ -8,13 +8,13 @@ pkgdesc="Resolver for Selfnet, an independent internet namespace (.selfnet, .lig
 arch=('x86_64' 'aarch64')
 url="https://github.com/gabytz777/selfnet"
 license=('AGPL-3.0-or-later')
-depends=('systemd' 'ca-certificates' 'p11-kit')
+depends=('systemd>=258' 'ca-certificates' 'p11-kit') # 258: dns-delegate files
 optdepends=('xdg-utils: open the control panel from the app menu')
-backup=('etc/systemd/resolved.conf.d/selfnet.conf')
+backup=('etc/systemd/dns-delegate.d/selfnet.dns-delegate')
 install=selfnet-resolver.install
 options=('!strip' '!debug')
 source=('selfnet-resolver.service' 'selfnet-dns-sync.service' 'selfnet-dns-sync.timer'
-        'selfnet.conf' 'selfnet-root.crt' 'selfnet.desktop')
+        'selfnet.dns-delegate' 'selfnet-root.crt' 'selfnet.desktop')
 source_x86_64=('selfnet-resolver-linux-amd64')
 source_aarch64=('selfnet-resolver-linux-arm64')
 sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
@@ -30,6 +30,6 @@ package() {
   install -Dm644 "$srcdir/selfnet.desktop" "$pkgdir/usr/share/applications/selfnet.desktop"
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system" \
     "$srcdir/selfnet-resolver.service" "$srcdir/selfnet-dns-sync.service" "$srcdir/selfnet-dns-sync.timer"
-  install -Dm644 "$srcdir/selfnet.conf" "$pkgdir/etc/systemd/resolved.conf.d/selfnet.conf"
+  install -Dm644 "$srcdir/selfnet.dns-delegate" "$pkgdir/etc/systemd/dns-delegate.d/selfnet.dns-delegate"
   install -Dm644 "$srcdir/selfnet-root.crt" "$pkgdir/etc/ca-certificates/trust-source/anchors/selfnet-root.crt"
 }

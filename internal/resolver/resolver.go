@@ -28,7 +28,10 @@ type Resolver struct {
 	// browsers connect to the local tunnel forwarder (AAAA answers are
 	// dropped). Used when the relay is only reachable through a tunnel.
 	LocalIP net.IP
-	enabled atomic.Bool
+	// RefuseOthers, when set and true, refuses names outside Selfnet
+	// instead of forwarding them: the system asks its own DNS servers too.
+	RefuseOthers func() bool
+	enabled      atomic.Bool
 }
 
 func New(namespaces []string, selfnet, upstream Exchanger) *Resolver {
@@ -114,6 +117,9 @@ func (r *Resolver) Resolve(ctx context.Context, req *dns.Msg) *dns.Msg {
 
 	if ns != "" && !r.Enabled() {
 		return errorReply(req, dns.RcodeNameError)
+	}
+	if ns == "" && r.RefuseOthers != nil && r.RefuseOthers() {
+		return errorReply(req, dns.RcodeRefused)
 	}
 	if cached := r.Cache.Get(q); cached != nil {
 		cached.Id = req.Id

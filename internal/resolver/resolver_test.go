@@ -337,3 +337,21 @@ func TestNewEndingIsNotStuckOnCachedNXDOMAIN(t *testing.T) {
 		t.Fatalf("after the ending was added: %v", got)
 	}
 }
+
+// When the system also asks its own DNS servers, names outside Selfnet are
+// refused, so no other provider learns about them.
+func TestRefuseOthersKeepsOrdinaryNamesHome(t *testing.T) {
+	r, sn, up := setup(t)
+	refuse := true
+	r.RefuseOthers = func() bool { return refuse }
+	if m := query(r, "example.com.", dns.TypeA); m.Rcode != dns.RcodeRefused || up.calls.Load() != 0 {
+		t.Fatalf("got %s after %d upstream calls", dns.RcodeToString[m.Rcode], up.calls.Load())
+	}
+	if m := query(r, "hello.selfnet.", dns.TypeA); m.Rcode != dns.RcodeSuccess || sn.calls.Load() != 1 {
+		t.Fatalf("a Selfnet name stopped working: %v", m)
+	}
+	refuse = false // the system has no DNS server of its own any more
+	if m := query(r, "example.com.", dns.TypeA); m.Rcode != dns.RcodeSuccess || up.calls.Load() != 1 {
+		t.Fatalf("got %s: nobody else can answer it", dns.RcodeToString[m.Rcode])
+	}
+}

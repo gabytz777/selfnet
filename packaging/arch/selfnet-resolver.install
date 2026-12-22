@@ -18,6 +18,8 @@ post_upgrade() {
   systemctl daemon-reload
   systemctl restart selfnet-resolver.service
   systemctl is-active --quiet systemd-resolved && systemctl restart systemd-resolved
+  # The package only routes the built-in endings; add the approved ones.
+  systemctl start --no-block selfnet-dns-sync.service
   true
 }
 
@@ -27,6 +29,7 @@ pre_remove() {
 }
 
 post_remove() {
+  rm -rf /var/lib/private/selfnet-resolver /var/lib/selfnet-resolver
   update-ca-trust
   systemctl daemon-reload
   systemctl is-active --quiet systemd-resolved && systemctl restart systemd-resolved

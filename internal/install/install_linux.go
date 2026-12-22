@@ -20,18 +20,40 @@ import (
 )
 
 const (
-	binPath    = "/usr/local/bin/selfnet-resolver"
-	unitPath   = "/etc/systemd/system/selfnet-resolver.service"
-	dropInPath = "/etc/systemd/resolved.conf.d/selfnet.conf"
-	syncUnit   = "/etc/systemd/system/selfnet-dns-sync.service"
-	desktop    = "/usr/share/applications/selfnet.desktop"
-	syncTimer  = "/etc/systemd/system/selfnet-dns-sync.timer"
-	sysCAPath  = "/usr/local/share/ca-certificates/selfnet-root.crt"          // Debian, Ubuntu
-	archCAPath = "/etc/ca-certificates/trust-source/anchors/selfnet-root.crt" // Arch, Fedora-style p11-kit
-	statePath  = "/var/lib/selfnet/install.json"
-	nick       = "Selfnet Root CA"
-	listenAddr = "127.0.0.1:5354"
+	binPath      = "/usr/local/bin/selfnet-resolver"
+	unitPath     = "/etc/systemd/system/selfnet-resolver.service"
+	syncUnit     = "/etc/systemd/system/selfnet-dns-sync.service"
+	desktop      = "/usr/share/applications/selfnet.desktop"
+	syncTimer    = "/etc/systemd/system/selfnet-dns-sync.timer"
+	sysCAPath    = "/usr/local/share/ca-certificates/selfnet-root.crt"          // Debian, Ubuntu
+	fedoraCAPath = "/etc/pki/ca-trust/source/anchors/selfnet-root.crt"          // Fedora, RHEL
+	archCAPath   = "/etc/ca-certificates/trust-source/anchors/selfnet-root.crt" // Arch
+	statePath    = "/var/lib/selfnet/install.json"
+	nick         = "Selfnet Root CA"
+	listenAddr   = "127.0.0.1:5354"
+	// The DNS servers systemd-resolved uses besides ours.
+	systemDNS = "/run/systemd/resolve/resolv.conf"
 )
+
+// What sends Selfnet endings to the resolver. A delegate makes
+// systemd-resolved ask it about those endings only. Before systemd 258 the
+// one way was a second global DNS server, which resolved also asks about
+// every other name; the resolver refuses those (-system-dns).
+// These are variables for the tests.
+var (
+	delegatePath = "/etc/systemd/dns-delegate.d/selfnet.dns-delegate"
+	dropInPath   = "/etc/systemd/resolved.conf.d/selfnet.conf"
+	hasDelegates = func() bool {
+		out, _ := exec.Command("systemctl", "--version").Output()
+		return systemdVersion(string(out)) >= 258
+	}
+)
+
+// systemdVersion reads the output of systemctl --version.
+func systemdVersion(s string) (v int) {
+	fmt.Sscanf(s, "systemd %d", &v)
+	return v
+}
 
 var commandLinks = []string{"/usr/local/bin/selfnet", "/usr/local/bin/selfnet-host"}
 
@@ -128,7 +150,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=%s run -listen %s
+ExecStart=%s run -listen %s -system-dns %s
+StateDirectory=selfnet-resolver
 Restart=on-failure
 DynamicUser=yes
 NoNewPrivileges=yes
@@ -139,11 +162,13 @@ ProtectHome=yes
 
 [Install]
 WantedBy=multi-user.target
-`, binPath, listenAddr)
+`, binPath, listenAddr, systemDNS)
 	if err := writeFile(unitPath, unit, 0o644); err != nil {
 		return err
 	}
-	if _, err := writeDropIn(namespaces); err != nil {
+	// Endings approved since the last release stay routed; the sync below
+	// drops the ones that are gone.
+	if _, err := writeRoutes(namespaces, false); err != nil {
 		return err
 	}
 	// The resolver runs unprivileged, so a small root timer copies its
@@ -182,7 +207,7 @@ WantedBy=timers.target
 		}
 	}
 	fmt.Fprintln(out, "[OK] Resolver service")
-	fmt.Fprintln(out, "[OK] DNS routing for ."+strings.Join(namespaces, " .")+" (every other site is untouched)")
+	fmt.Fprintln(out, "[OK] DNS routing for ."+strings.Join(routed(), " .")+" (every other site is untouched)")
 
 	// System store (curl, most CLI tools).
 	if _, err := exec.LookPath("update-ca-trust"); err == nil {
@@ -253,9 +278,12 @@ func Uninstall(out io.Writer) error {
 	st := loadState()
 	_ = run("systemctl", "disable", "--now", "selfnet-dns-sync.timer")
 	_ = run("systemctl", "disable", "--now", "selfnet-resolver")
-	for _, p := range append([]string{dropInPath, unitPath, syncUnit, syncTimer, binPath, statePath, desktop}, commandLinks...) {
+	for _, p := range append([]string{delegatePath, dropInPath, unitPath, syncUnit, syncTimer, binPath, statePath, desktop}, commandLinks...) {
 		_ = os.Remove(p)
 	}
+	// The resolver's StateDirectory: a link, as it has no fixed user.
+	_ = os.RemoveAll("/var/lib/private/selfnet-resolver")
+	_ = os.RemoveAll("/var/lib/selfnet-resolver")
 	_ = run("systemctl", "daemon-reload")
 	_ = run("systemctl", "restart", "systemd-resolved")
 	fmt.Fprintln(out, "[OK] Resolver service removed")
@@ -368,37 +396,79 @@ func Installed() bool {
 // resolver. Only well-formed Selfnet endings get in: this file is written
 // as root, so a hostile list must never add lines (DNS=...) or route
 // "~." or a real ending such as .com.
-func dropIn(namespaces []string) (string, error) {
+func dropIn(namespaces []string) (string, error) { return routeFile("Resolve", namespaces) }
+
+func routeFile(section string, namespaces []string) (string, error) {
 	clean := trust.CleanEndings(namespaces)
 	if len(clean) == 0 {
 		return "", errors.New("no valid endings")
 	}
-	return fmt.Sprintf("[Resolve]\nDNS=%s\nDomains= ~%s\n", listenAddr, strings.Join(clean, " ~")), nil
+	return fmt.Sprintf("[%s]\nDNS=%s\nDomains= ~%s\n", section, listenAddr, strings.Join(clean, " ~")), nil
 }
 
-func writeDropIn(namespaces []string) (changed bool, err error) {
-	want, err := dropIn(namespaces)
+// routed lists the endings systemd-resolved sends to the resolver now.
+func routed() []string {
+	var out []string
+	for _, p := range []string{delegatePath, dropInPath} {
+		b, _ := os.ReadFile(p)
+		for _, line := range strings.Split(string(b), "\n") {
+			if d, ok := strings.CutPrefix(line, "Domains="); ok {
+				out = append(out, strings.Fields(strings.ReplaceAll(d, "~", " "))...)
+			}
+		}
+	}
+	return trust.CleanEndings(out)
+}
+
+// writeRoutes sends these endings to the resolver. The ones that are
+// routed already stay, unless prune is set. It also moves an older setup to
+// a delegate once systemd knows them.
+func writeRoutes(namespaces []string, prune bool) (changed bool, err error) {
+	if !prune {
+		namespaces = append(routed(), namespaces...)
+	}
+	namespaces = slices.Sorted(slices.Values(namespaces)) // the same list is the same file
+	section, path, other := "Resolve", dropInPath, delegatePath
+	if hasDelegates() {
+		section, path, other = "Delegate", delegatePath, dropInPath
+	}
+	want, err := routeFile(section, namespaces)
 	if err != nil {
 		return false, err
 	}
-	if cur, err := os.ReadFile(dropInPath); err == nil && string(cur) == want {
-		return false, nil
+	if cur, err := os.ReadFile(path); err != nil || string(cur) != want {
+		if err := writeFile(path, want, 0o644); err != nil {
+			return false, err
+		}
+		changed = true
 	}
-	return true, writeFile(dropInPath, want, 0o644)
+	return os.Remove(other) == nil || changed, nil
 }
 
-// SyncDNS routes exactly these endings to the resolver, restarting
-// systemd-resolved only when something changed.
-func SyncDNS(namespaces []string, out io.Writer) error {
+// SyncDNS routes these endings to the resolver, and with prune no others.
+// It reloads systemd-resolved only when something changed.
+func SyncDNS(namespaces []string, prune bool, out io.Writer) error {
 	if len(namespaces) == 0 {
 		return errors.New("no endings")
 	}
-	changed, err := writeDropIn(namespaces)
+	changed, err := writeRoutes(namespaces, prune)
 	if err != nil || !changed {
 		return err
 	}
-	fmt.Fprintln(out, "routing", strings.Join(trust.CleanEndings(namespaces), " "))
+	fmt.Fprintln(out, "routing", strings.Join(routed(), " "))
 	return run("systemctl", "try-reload-or-restart", "systemd-resolved")
+}
+
+// routesOK reports whether the endings are routed the way this systemd
+// needs, with no older setup left beside it.
+func routesOK() bool {
+	path, other := dropInPath, delegatePath
+	if hasDelegates() {
+		path, other = other, path
+	}
+	_, err := os.Stat(path)
+	_, oerr := os.Stat(other)
+	return err == nil && oerr != nil
 }
 
 func browserName(db string) string {
@@ -437,7 +507,7 @@ func Health() []Check {
 		{"App menu entry", exists(desktop)},
 		{"Resolver service", active("selfnet-resolver")},
 		{"New-endings sync", active("selfnet-dns-sync.timer")},
-		{"DNS routing", exists(dropInPath)},
+		{"DNS routing", routesOK()},
 		{"Certificate trusted", exists(sysCAPath) || exists(archCAPath)},
 		{"Resolver answering", panelUp()},
 	}

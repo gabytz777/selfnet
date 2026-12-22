@@ -4,7 +4,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/bin/selfnet-resolver run -listen 127.0.0.1:5354
+ExecStart=/usr/bin/selfnet-resolver run -listen 127.0.0.1:5354 -system-dns /run/systemd/resolve/resolv.conf
+StateDirectory=selfnet-resolver
 Restart=on-failure
 DynamicUser=yes
 NoNewPrivileges=yes

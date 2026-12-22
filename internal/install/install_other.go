@@ -22,4 +22,4 @@ func Removes() []string { return nil }
 
 func Health() []Check { return nil }
 
-func SyncDNS(namespaces []string, out io.Writer) error { return nil }
+func SyncDNS(namespaces []string, prune bool, out io.Writer) error { return nil }

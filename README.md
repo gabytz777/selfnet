@@ -43,7 +43,7 @@ selfnet uninstall   # remove it completely; your DNS goes back to normal
 
 What the installer changes, and nothing else:
 - a background service
-- a DNS rule that sends **only** Selfnet endings to it (the list updates itself as new endings are approved)
+- a DNS rule that sends **only** Selfnet endings to it (the list updates itself as new endings are approved). Linux with systemd older than 258 can't be told "only", so there the service refuses every other name and your usual DNS answers it
 - the Selfnet root certificate, which can never vouch for real internet endings such as `.com`
 
 ## Host a site
@@ -64,9 +64,10 @@ selfnet serve app.lige http://127.0.0.1:3000
 ```
  browser ── https://mysite.lige
     │
- selfnet-resolver (on the visitor's device)
-    ├─ normal names ──► your usual DNS provider over DNS-over-HTTPS, unmodified
-    └─ Selfnet names ─► answers 127.53.0.1 (a local forwarder)
+ the visitor's system
+    ├─ normal names ──► your usual DNS, as before
+    └─ Selfnet names ─► selfnet-resolver (on the same device)
+                         answers 127.53.0.1 (a local forwarder)
                          └─ one QUIC connection (UDP) ──► relay
                                                            ├─ ns1.selfnet      root DNS over TLS
                                                            ├─ registry.selfnet registry

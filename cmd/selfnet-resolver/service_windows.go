@@ -21,6 +21,16 @@ func runAsService(fn func()) bool {
 	return true
 }
 
+// endingsFile is where the service keeps the last known endings: next to
+// the program, where only administrators can write. Run by hand, the
+// resolver keeps none ("").
+func endingsFile() string {
+	if ok, err := svc.IsWindowsService(); err != nil || !ok {
+		return ""
+	}
+	return install.EndingsFile()
+}
+
 type handler struct{ fn func() }
 
 func (h handler) Execute(_ []string, req <-chan svc.ChangeRequest, st chan<- svc.Status) (bool, uint32) {

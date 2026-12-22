@@ -102,22 +102,43 @@ func main() {
 		// The answer is untrusted (any local program can listen on the
 		// port while the resolver is down); SyncDNS keeps only valid
 		// Selfnet endings.
-		c := http.Client{Timeout: 10 * time.Second}
-		resp, err := c.Get("http://127.0.0.1:5380/status")
+		// A resolver that just started may not have heard from the registry
+		// yet. Give it a moment, and until then don't drop any ending.
+		var endings []string
+		var synced bool
+		var err error
+		for i := 0; i < 30 && !synced; i++ {
+			if i > 0 {
+				time.Sleep(time.Second)
+			}
+			endings, synced, err = runningEndings()
+		}
 		check(err)
-		var st struct {
-			Namespaces []string `json:"namespaces"`
-		}
-		if resp.StatusCode != http.StatusOK {
-			check(fmt.Errorf("resolver status: %s", resp.Status))
-		}
-		check(json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&st))
-		resp.Body.Close()
-		check(install.SyncDNS(st.Namespaces, os.Stdout))
+		check(install.SyncDNS(endings, synced, os.Stdout))
 	default:
 		fmt.Fprint(os.Stderr, helpText)
 		os.Exit(2)
 	}
+}
+
+// runningEndings asks the running resolver which endings it routes, and
+// whether it has heard from the registry since it started.
+func runningEndings() (endings []string, synced bool, err error) {
+	c := http.Client{Timeout: 10 * time.Second}
+	resp, err := c.Get("http://127.0.0.1:5380/status")
+	if err != nil {
+		return nil, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false, fmt.Errorf("resolver status: %s", resp.Status)
+	}
+	var st struct {
+		Namespaces []string `json:"namespaces"`
+		LastSync   string   `json:"last_sync"`
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&st)
+	return st.Namespaces, st.LastSync != "", err
 }
 
 func check(err error) {
@@ -140,6 +161,8 @@ func runResolver() {
 	fwdHTTPS := flag.String("forward-https-port", "443", "forwarder HTTPS port")
 	fwdDoT := flag.String("forward-dot-port", "853", "forwarder DNS-over-TLS port (to ns1.selfnet)")
 	control := flag.String("control", "127.0.0.1:5380", "local status/control HTTP address ('' to disable)")
+	systemDNS := flag.String("system-dns", "",
+		"resolv.conf listing the system's own DNS servers: while there is one, names outside Selfnet are refused, not forwarded")
 	flag.Parse()
 
 	up, err := parseUpstream(*upstream)
@@ -157,7 +180,12 @@ func runResolver() {
 	if len(fo.Nodes) == 0 {
 		log.Fatal("at least one -selfnet-nodes entry is required")
 	}
-	r := resolver.New(splitList(*namespaces), fo, up)
+	builtin := splitList(*namespaces)
+	r := resolver.New(append(loadEndings(endingsFile()), builtin...), fo, up)
+	if *systemDNS != "" {
+		own, _, _ := net.SplitHostPort(*listen)
+		r.RefuseOthers = func() bool { return otherDNS(*systemDNS, own) }
+	}
 
 	if *relayURL != "" {
 		rest, ok := strings.CutPrefix(*relayURL, "quic://")
@@ -181,7 +209,7 @@ func runResolver() {
 		go func() { log.Fatal(f.ServeFixed(dl, "ns1.selfnet")) }()
 		r.LocalIP = net.ParseIP(*fwdIP).To4()
 		log.Printf("forwarder: %s -> relay %s over QUIC", hl.Addr(), addr)
-		go syncEndings(r, f, pool, splitList(*namespaces))
+		go syncEndings(r, f, pool, builtin, endingsFile())
 	}
 
 	errc := make(chan error, 3)
@@ -208,6 +236,12 @@ func parseUpstream(u string) (resolver.Exchanger, error) {
 		return resolver.NewDNSClient(strings.TrimPrefix(u, "udp://"), "udp", 5*time.Second), nil
 	}
 	return nil, fmt.Errorf("unsupported upstream %q (use https://, tls:// or udp://)", u)
+}
+
+// otherDNS reports whether a resolv.conf names a DNS server besides own.
+func otherDNS(file, own string) bool {
+	c, err := dns.ClientConfigFromFile(file)
+	return err == nil && slices.ContainsFunc(c.Servers, func(s string) bool { return s != own })
 }
 
 // nodeClient builds a client for one Selfnet node. DoT nodes must present
@@ -317,15 +351,42 @@ func syncState() (time.Time, string) {
 	return syncLast, syncErr
 }
 
+// loadEndings returns the endings saved the last time the registry
+// answered. Without them, a restarted resolver would take names under an
+// approved ending for ordinary ones and ask the normal DNS provider.
+func loadEndings(file string) []string {
+	var list []string
+	if b, err := os.ReadFile(file); err == nil {
+		_ = json.Unmarshal(b, &list)
+	}
+	return list
+}
+
+func saveEndings(file string, list []string) error {
+	if file == "" {
+		return nil
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(file+".tmp", b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(file+".tmp", file)
+}
+
 // syncEndings keeps the routed endings in step with the registry, so new
 // Selfnet endings work without reinstalling. It also merges IANA's latest
 // list of real endings: those are never routed, whatever the registry says.
-func syncEndings(r *resolver.Resolver, f *relay.Forwarder, pool *x509.CertPool, builtin []string) {
+// The registry's list is saved in file, for the next start.
+func syncEndings(r *resolver.Resolver, f *relay.Forwarder, pool *x509.CertPool, builtin []string, file string) {
 	reg := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{
 		DialContext:     func(context.Context, string, string) (net.Conn, error) { return f.DialName("registry.selfnet") },
 		TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "registry.selfnet", MinVersion: tls.VersionTLS12},
 	}}
 	var lastIANA time.Time
+	applied := false // saved, and on Windows routed, since we started
 	for wait := 3 * time.Second; ; time.Sleep(wait) {
 		if time.Since(lastIANA) > 24*time.Hour {
 			if n, err := updateReal(); err == nil {
@@ -336,19 +397,30 @@ func syncEndings(r *resolver.Resolver, f *relay.Forwarder, pool *x509.CertPool, 
 			}
 		}
 		list, err := fetchEndings(reg)
-		setSync(err)
 		if err != nil {
+			setSync(err)
 			log.Printf("endings: %v (keeping %v)", err, r.Namespaces())
 			wait = time.Minute
 			continue
 		}
 		before := strings.Join(r.Namespaces(), ",")
 		r.SetNamespaces(append(append([]string(nil), builtin...), list...))
+		setSync(nil)
 		if now := strings.Join(r.Namespaces(), ","); now != before {
 			log.Printf("endings: now routing %s", now)
+			applied = false
+		}
+		if !applied {
+			applied = true
+			if err := saveEndings(file, trust.CleanEndings(list)); err != nil {
+				log.Printf("endings: %v", err)
+				applied = false
+			}
+			// On Linux the selfnet-dns-sync timer does this, as root.
 			if runtime.GOOS == "windows" && install.Installed() {
-				if err := install.SyncDNS(r.Namespaces(), io.Discard); err != nil {
+				if err := install.SyncDNS(r.Namespaces(), true, io.Discard); err != nil {
 					log.Printf("endings: NRPT: %v", err)
+					applied = false
 				}
 			}
 		}

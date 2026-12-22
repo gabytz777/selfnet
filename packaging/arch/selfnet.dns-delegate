@@ -1,5 +1,5 @@
 # Send only Selfnet endings to the Selfnet resolver. selfnet-dns-sync
 # rewrites this file when new endings are approved.
-[Resolve]
+[Delegate]
 DNS=127.0.0.1:5354
-Domains= ~selfnet ~lige
+Domains= ~lige ~selfnet
