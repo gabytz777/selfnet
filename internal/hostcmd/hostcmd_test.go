@@ -126,3 +126,37 @@ func TestListingLeavesOutHiddenNames(t *testing.T) {
 		t.Fatalf("listing: %s", got)
 	}
 }
+
+// The owner key is the ownership of every name: only a missing one may be
+// made anew.
+func TestOwnerKeyIsNeverReplaced(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "owner.key")
+	made, err := ownerKey(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := ownerKey(file); err != nil || !again.Equal(made) {
+		t.Fatalf("the saved key isn't the one that was made: %v", err)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ownerKey(file); err == nil {
+		t.Fatal("a damaged key was accepted")
+	}
+	// Something that is there but can't be read: a folder, or a link to a
+	// USB stick that isn't plugged in.
+	if _, err := ownerKey(filepath.Dir(file)); err == nil {
+		t.Fatal("an unreadable key was accepted")
+	}
+	link := file + ".link"
+	if err := os.Symlink(filepath.Join(filepath.Dir(file), "usb", "owner.key"), link); err != nil {
+		t.Skip(err)
+	}
+	if _, err := ownerKey(link); err == nil {
+		t.Fatal("a new key was made although the real one is elsewhere")
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatal("the link to the real key is gone")
+	}
+}

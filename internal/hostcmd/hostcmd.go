@@ -182,19 +182,9 @@ func (h *host) init(relayURL string) {
 	if err := os.MkdirAll(h.cfg, 0o700); err != nil {
 		fail("%v", err)
 	}
-	kp := filepath.Join(h.cfg, "owner.key")
-	if b, err := os.ReadFile(kp); err == nil {
-		seed, err := hex.DecodeString(strings.TrimSpace(string(b)))
-		if err != nil || len(seed) != ed25519.SeedSize {
-			fail("%s is damaged", kp)
-		}
-		h.key = ed25519.NewKeyFromSeed(seed)
-	} else {
-		_, h.key, _ = ed25519.GenerateKey(rand.Reader)
-		if err := os.WriteFile(kp, []byte(hex.EncodeToString(h.key.Seed())+"\n"), 0o600); err != nil {
-			fail("%v", err)
-		}
-		fmt.Println("Created your owner key:", kp)
+	var err error
+	if h.key, err = ownerKey(filepath.Join(h.cfg, "owner.key")); err != nil {
+		fail("your owner key: %v", err)
 	}
 	h.pool = x509.NewCertPool()
 	h.pool.AppendCertsFromPEM(trust.RootPEM)
@@ -211,6 +201,40 @@ func (h *host) init(relayURL string) {
 			return h.fwd.DialName("registry.selfnet")
 		},
 	}}
+}
+
+// ownerKey reads the owner key, or makes one if there is none. A key that
+// is there but can't be read is never replaced: it owns the names.
+func ownerKey(file string) (ed25519.PrivateKey, error) {
+	b, err := os.ReadFile(file)
+	if err == nil {
+		seed, err := hex.DecodeString(strings.TrimSpace(string(b)))
+		if err != nil || len(seed) != ed25519.SeedSize {
+			return nil, fmt.Errorf("%s is damaged", file)
+		}
+		return ed25519.NewKeyFromSeed(seed), nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	_, err = f.WriteString(hex.EncodeToString(key.Seed()) + "\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(file)
+		return nil, err
+	}
+	fmt.Println("Created your owner key:", file)
+	return key, nil
 }
 
 // call sends a signed request to registry.selfnet through the relay.
