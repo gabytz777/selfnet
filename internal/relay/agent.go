@@ -91,7 +91,8 @@ func (a *Agent) session(ctx context.Context) error {
 		return err
 	}
 	defer sess.Close()
-	go func() { <-ctx.Done(); sess.Close() }()
+	stop := context.AfterFunc(ctx, func() { sess.Close() })
+	defer stop()
 	log.Printf("agent: serving %v via %s", a.Names, a.RelayAddr)
 	for {
 		st, err := sess.Accept()
@@ -155,7 +156,7 @@ func (a *Agent) sessionQUIC(ctx context.Context) error {
 }
 
 func (a *Agent) forwardStream(st *quic.Stream) {
-	defer st.Close()
+	defer finish(st)
 	br := bufio.NewReader(st)
 	if _, err := readLine(br); err != nil {
 		return
@@ -163,9 +164,8 @@ func (a *Agent) forwardStream(st *quic.Stream) {
 	be, err := net.DialTimeout("tcp", a.Backend, 5*time.Second)
 	if err != nil {
 		log.Printf("agent: backend %s: %v", a.Backend, err)
-		st.CancelRead(1)
 		return
 	}
 	defer be.Close()
-	pipe(&rwc{br, st, st}, be)
+	pipe(&tunnelStream{st, br}, be)
 }

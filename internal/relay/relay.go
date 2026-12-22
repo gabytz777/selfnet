@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
+	"github.com/quic-go/quic-go"
 )
 
 // Hello is the first message an agent sends after connecting.
@@ -266,11 +267,11 @@ func (r *Relay) handlePublic(c net.Conn) {
 	if err != nil {
 		return
 	}
-	defer st.Close()
+	defer finish(st)
 	if _, err := fmt.Fprintf(st, "%s\n", normalize(name)); err != nil {
 		return
 	}
-	if _, err := st.Write(hello); err != nil {
+	if err := writeWithin(st, hello, stallTimeout); err != nil {
 		return
 	}
 	pipe(c, st)
@@ -294,22 +295,83 @@ func readLine(br *bufio.Reader) (string, error) {
 	}
 }
 
-// pipe copies both ways until either side finishes.
-func pipe(a, b io.ReadWriteCloser) {
-	done := make(chan struct{}, 2)
-	cp := func(dst, src io.ReadWriteCloser) {
-		_, _ = io.Copy(dst, src)
-		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
-		} else {
-			_ = dst.Close()
+// stallTimeout ends a connection whose receiver doesn't take even one buffer
+// (32 KB) in this long, such as a paused download. The data waiting for it
+// takes up room that the whole tunnel shares, and browsers ask for the rest
+// again when they resume.
+const stallTimeout = 2 * time.Minute
+
+// pipe copies both ways until both directions have ended.
+func pipe(a, b io.ReadWriteCloser) { pipeStall(a, b, stallTimeout) }
+
+func pipeStall(a, b io.ReadWriteCloser, stall time.Duration) {
+	var wg sync.WaitGroup
+	wg.Go(func() { copyStream(a, b, stall) })
+	wg.Go(func() { copyStream(b, a, stall) })
+	wg.Wait()
+}
+
+// copyStream copies src to dst until src ends or dst takes no more.
+func copyStream(dst, src io.ReadWriteCloser, stall time.Duration) {
+	buf := make([]byte, 32<<10)
+	for {
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			if err := writeWithin(dst, buf[:n], stall); err != nil {
+				// Tell the sender to stop, and drop what is still queued.
+				cancelRead(src)
+				cancelWrite(dst)
+				// A failed write only ends this direction: the reply to an
+				// upload that was refused may still be on its way. A stalled
+				// receiver isn't coming back, so end both.
+				var ne net.Error
+				if errors.As(err, &ne) && ne.Timeout() {
+					cancelWrite(src)
+					finish(src)
+					finish(dst)
+				}
+				return
+			}
 		}
-		done <- struct{}{}
+		if rerr != nil {
+			break
+		}
 	}
-	go cp(a, b)
-	go cp(b, a)
-	<-done
-	<-done
+	if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	} else {
+		_ = dst.Close()
+	}
+}
+
+// writeWithin writes p, giving up when the receiver takes too long.
+func writeWithin(dst io.Writer, p []byte, d time.Duration) error {
+	if s, ok := dst.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		_ = s.SetWriteDeadline(time.Now().Add(d))
+	}
+	_, err := dst.Write(p)
+	return err
+}
+
+// finish ends a stream in both directions. Closing a QUIC stream only ends
+// our side: what the other side sent and nobody read would stay in the
+// receive window, which all streams of the tunnel share, until nothing else
+// fits and every site stops loading.
+func finish(c io.Closer) {
+	cancelRead(c)
+	_ = c.Close()
+}
+
+func cancelRead(v any) {
+	if s, ok := v.(interface{ CancelRead(quic.StreamErrorCode) }); ok {
+		s.CancelRead(0)
+	}
+}
+
+func cancelWrite(v any) {
+	if s, ok := v.(interface{ CancelWrite(quic.StreamErrorCode) }); ok {
+		s.CancelWrite(0)
+	}
 }
 
 type bufConn struct {

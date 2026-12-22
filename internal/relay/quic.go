@@ -24,21 +24,32 @@ const ALPN = "selfnet-relay/1"
 
 // QUICConfig keeps tunnels alive through NAT and UDP tunnel services.
 func QUICConfig() *quic.Config {
-	// One QUIC connection carries every browser connection of a machine
-	// (or every visitor of a site), so allow far more than the default 100
-	// streams at once.
 	return &quic.Config{KeepAlivePeriod: 5 * time.Second, MaxIdleTimeout: 20 * time.Second,
-		MaxIncomingStreams: 4096}
+		// One QUIC connection carries every browser connection of a machine
+		// (or every visitor of a site), so allow far more than the default
+		// 100 streams at once.
+		MaxIncomingStreams: 4096,
+		// Data that a slow or paused reader hasn't taken yet counts against
+		// one window for the whole connection. With quic-go's default of
+		// 15 MB a few paused downloads (6 MB each at most, 2 MB or less at
+		// ordinary speeds) fill it and every other stream stops, so make
+		// room for many. That much memory is also the most one connection
+		// can take up here, for at most stallTimeout.
+		InitialConnectionReceiveWindow: 256 << 20,
+		MaxConnectionReceiveWindow:     256 << 20,
+	}
 }
 
 // Each QUIC stream starts with "<name>\n" and then carries raw bytes
 // (usually a still-encrypted TLS connection) for that name.
 
-type rwc struct {
-	io.Reader
-	io.Writer
-	io.Closer
+// tunnelStream is a stream whose first line was already read through r.
+type tunnelStream struct {
+	*quic.Stream
+	r *bufio.Reader
 }
+
+func (s *tunnelStream) Read(p []byte) (int, error) { return s.r.Read(p) }
 
 // ServeQUIC accepts resolver tunnels. local maps names served directly by
 // this machine (e.g. ns1.selfnet -> 127.0.0.1:8853); other names go to
@@ -97,13 +108,12 @@ func (r *Relay) handleQUICAgent(c *quic.Conn, st *quic.Stream, hello string) {
 }
 
 func (r *Relay) handleQUICStream(c *quic.Conn, st *quic.Stream, local map[string]string) {
-	defer st.Close()
+	defer finish(st)
 	br := bufio.NewReaderSize(st, 512)
 	_ = st.SetReadDeadline(time.Now().Add(10 * time.Second))
 	line, err := readLine(br)
 	_ = st.SetReadDeadline(time.Time{})
 	if err != nil {
-		st.CancelRead(1)
 		return
 	}
 	if hello, ok := strings.CutPrefix(line, "AGENT "); ok {
@@ -112,16 +122,14 @@ func (r *Relay) handleQUICStream(c *quic.Conn, st *quic.Stream, local map[string
 	}
 	name := normalize(strings.TrimSpace(line))
 	if !inNamespaces(name) {
-		st.CancelRead(1)
 		return
 	}
-	client := &rwc{br, st, st}
+	client := &tunnelStream{st, br}
 
 	if addr, ok := local[name]; ok {
 		be, err := net.DialTimeout("tcp", addr, 5*time.Second)
 		if err != nil {
 			log.Printf("quic: local %s: %v", addr, err)
-			st.CancelRead(1)
 			return
 		}
 		defer be.Close()
@@ -131,14 +139,13 @@ func (r *Relay) handleQUICStream(c *quic.Conn, st *quic.Stream, local map[string
 	sess := r.lookup(name)
 	if sess == nil {
 		log.Printf("quic: no agent for %q", name)
-		st.CancelRead(1)
 		return
 	}
 	as, err := sess.Open()
 	if err != nil {
 		return
 	}
-	defer as.Close()
+	defer finish(as)
 	if _, err := fmt.Fprintf(as, "%s\n", name); err != nil {
 		return
 	}
@@ -232,8 +239,8 @@ func (f *Forwarder) HandleTLS(c net.Conn) {
 		log.Printf("forwarder: %v", err)
 		return
 	}
-	defer st.Close()
-	if _, err := st.Write(hello); err != nil {
+	defer finish(st)
+	if err := writeWithin(st, hello, stallTimeout); err != nil {
 		return
 	}
 	pipe(c, st)
@@ -248,7 +255,7 @@ func (f *Forwarder) ServeFixed(l net.Listener, name string) error {
 			log.Printf("forwarder: %v", err)
 			return
 		}
-		defer st.Close()
+		defer finish(st)
 		pipe(c, st)
 	})
 }
@@ -281,6 +288,14 @@ type nameAddr string
 
 func (a nameAddr) Network() string { return "selfnet" }
 func (a nameAddr) String() string  { return string(a) }
+
+// Close ends both directions and unblocks calls in progress, as net.Conn
+// promises. The stream's own Close only ends ours (see finish).
+func (c streamConn) Close() error {
+	c.CancelRead(0)
+	_ = c.SetWriteDeadline(time.Now())
+	return c.Stream.Close()
+}
 
 func (c streamConn) LocalAddr() net.Addr  { return nameAddr("local") }
 func (c streamConn) RemoteAddr() net.Addr { return nameAddr(c.name) }
