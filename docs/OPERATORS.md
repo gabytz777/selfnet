@@ -23,9 +23,12 @@ bin/selfnet-ca intermediate -dir ca -out relayhost/issuing
 Issue the service certificates with the issuing CA:
 
 ```bash
-for n in ns1.selfnet relay.selfnet registry.selfnet; do
-  bin/selfnet-ca issue -dir relayhost/issuing -out /tmp/c $n && mv /tmp/c/site.crt relayhost/${n%%.*}.crt && mv /tmp/c/site.key relayhost/${n%%.*}.key
-done
+issue() {
+  bin/selfnet-ca issue -dir relayhost/issuing -out /tmp/c "$@" && mv /tmp/c/site.crt relayhost/${1%%.*}.crt && mv /tmp/c/site.key relayhost/${1%%.*}.key
+}
+issue ns1.selfnet
+issue relay.selfnet
+issue registry.selfnet admin.registry.selfnet
 ```
 
 You get `ns1.crt/key`, `relay.crt/key` and `registry.crt/key`. The `.crt` files contain the full chain.

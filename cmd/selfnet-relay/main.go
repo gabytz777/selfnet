@@ -28,7 +28,7 @@ func main() {
 	key := flag.String("key", "relay.key", "relay key")
 	tokens := flag.String("tokens", "tokens.json", `JSON: {"<token>": ["hello.selfnet", ...]}`)
 	quicAddr := flag.String("quic", ":4433", "QUIC (UDP) address for resolvers and agents")
-	local := flag.String("local", "ns1.selfnet=127.0.0.1:8853,registry.selfnet=127.0.0.1:9450", "names this machine serves directly over QUIC: name=host:port,...")
+	local := flag.String("local", "ns1.selfnet=127.0.0.1:8853,registry.selfnet=127.0.0.1:9450,admin.registry.selfnet=127.0.0.1:9450", "names this machine serves directly over QUIC: name=host:port,...")
 	flag.Parse()
 
 	raw, err := os.ReadFile(*tokens)
