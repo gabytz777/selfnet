@@ -73,3 +73,56 @@ func TestFolderHidesDotfilesAndOutsideLinks(t *testing.T) {
 		}
 	}
 }
+
+// Site generators delete and recreate their output folder on every build.
+func TestFolderFollowsARebuild(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "public")
+	build := func(body string) {
+		t.Helper()
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := folder(dir)
+	get := func() (int, string) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		return w.Code, w.Body.String()
+	}
+	for _, body := range []string{"first", "second"} {
+		build(body)
+		if code, got := get(); code != 200 || got != body {
+			t.Fatalf("%s build: %d %q", body, code, got)
+		}
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if code, got := get(); code != http.StatusServiceUnavailable || strings.Contains(got, dir) {
+		t.Fatalf("during a build: %d %q", code, got)
+	}
+}
+
+func TestListingLeavesOutHiddenNames(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{".env.production", ".git/config", "a.txt", "docs/b.txt"} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(n)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("text"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := httptest.NewRecorder()
+	folder(dir).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if got := w.Body.String(); strings.Contains(got, ".env") || strings.Contains(got, ".git") ||
+		!strings.Contains(got, "a.txt") || !strings.Contains(got, "docs/") {
+		t.Fatalf("listing: %s", got)
+	}
+}

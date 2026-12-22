@@ -30,6 +30,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -38,6 +39,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -357,21 +361,60 @@ func target(t string) http.Handler {
 // (.git, .env, ...; .well-known is allowed) and never anything a symlink
 // points to outside dir, so "serve mysite.lige ." in a project folder
 // doesn't publish the project's secrets.
+//
+// It opens dir again for every request: site generators delete and
+// recreate their output folder, and an open one would stay on the old one.
 func folder(dir string) http.Handler {
-	root, err := os.OpenRoot(dir)
+	dir, err := filepath.Abs(dir)
 	if err != nil {
 		fail("%v", err)
 	}
-	files := http.FileServerFS(root.FS())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for _, seg := range strings.Split(r.URL.Path, "/") {
-			if strings.HasPrefix(seg, ".") && seg != ".well-known" {
-				http.NotFound(w, r)
-				return
-			}
+		if slices.ContainsFunc(strings.Split(r.URL.Path, "/"), hidden) ||
+			runtime.GOOS == "windows" && shortName.MatchString(r.URL.Path) {
+			http.NotFound(w, r)
+			return
 		}
-		files.ServeHTTP(w, r)
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			log.Printf("%v", err)
+			http.Error(w, "The site's files aren't available right now.", http.StatusServiceUnavailable)
+			return
+		}
+		defer root.Close()
+		http.FileServerFS(listing{root.FS()}).ServeHTTP(w, r)
 	})
+}
+
+func hidden(name string) bool {
+	return strings.HasPrefix(name, ".") && name != ".well-known"
+}
+
+// shortName finds the second name Windows gives files: .git is also GIT~1.
+var shortName = regexp.MustCompile(`~[0-9]`)
+
+// listing leaves hidden names out of the page shown for a folder without
+// an index.html.
+type listing struct{ fs.FS }
+
+func (l listing) Open(name string) (fs.File, error) {
+	f, err := l.FS.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := f.Stat(); err == nil && st.IsDir() {
+		if d, ok := f.(fs.ReadDirFile); ok {
+			return listedDir{d}, nil
+		}
+	}
+	return f, nil
+}
+
+type listedDir struct{ fs.ReadDirFile }
+
+func (d listedDir) ReadDir(n int) ([]fs.DirEntry, error) {
+	list, err := d.ReadDirFile.ReadDir(n)
+	return slices.DeleteFunc(list, func(e fs.DirEntry) bool { return hidden(e.Name()) }), err
 }
 
 func isLoopback(h string) bool {
