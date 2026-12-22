@@ -11,12 +11,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -171,8 +174,8 @@ func TestEndings(t *testing.T) {
 	if err := s.Decide("brandnew", "approve", ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Endings(); strings.Join(got, ",") != "brandnew,lige,selfnet" {
-		t.Fatalf("endings %v", got)
+	if got, err := s.Endings(); strings.Join(got, ",") != "brandnew,lige,selfnet" {
+		t.Fatalf("endings %v, %v", got, err)
 	}
 	if err := s.Request("mysite.brandnew", "k2"); err != nil {
 		t.Fatal(err)
@@ -214,8 +217,8 @@ func TestDynamic(t *testing.T) {
 	if err := s.Describe("blog.lige", "k2", "my game server panel", true); err != nil {
 		t.Fatal(err)
 	}
-	if w := s.Waiting(); len(w) != 1 || w[0].Name != "blog.lige" {
-		t.Fatalf("waiting: %+v", w)
+	if w, err := s.Waiting(); len(w) != 1 || w[0].Name != "blog.lige" {
+		t.Fatalf("waiting: %+v, %v", w, err)
 	}
 	s.Decide("blog.lige", "approve", "")
 	if d, _ := s.Get("blog.lige"); !d.Dynamic || d.Status != Active {
@@ -267,7 +270,7 @@ func TestLogActionNames(t *testing.T) {
 	s := &Store{Cfg: Config{Dir: t.TempDir(), Namespaces: []string{"lige"}, MaxPending: 5, Term: time.Hour}}
 	owner := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 	for _, step := range [][2]string{{"a.lige", "reject"}, {"b.lige", "approve"}, {"b.lige", "suspend"}, {"b.lige", "restore"}, {"b.lige", "delete"}} {
-		if _, ok := s.Get(step[0]); !ok {
+		if _, err := s.Get(step[0]); err != nil {
 			if err := s.RequestWith(step[0], owner, "a site about cats", true); err != nil {
 				t.Fatal(err)
 			}
@@ -353,5 +356,136 @@ func TestOwnerRequestCannotBeReplayed(t *testing.T) {
 		if code, r := post(st); code != 200 {
 			t.Fatalf("status %d: %d %s", i, code, r.Error)
 		}
+	}
+}
+
+// breakFile makes a file unreadable (for root too) and returns a function
+// that puts it back.
+func breakFile(t *testing.T, path string) (restore func()) {
+	t.Helper()
+	if err := os.Rename(path, path+".kept"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path, path); err != nil { // a link to itself can't be opened
+		t.Fatal(err)
+	}
+	return func() {
+		if err := os.Rename(path+".kept", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// If registry.json can't be read (say, a sudo command left it owned by
+// root), nothing may treat the registry as empty.
+func TestUnreadableRegistryKeepsEverything(t *testing.T) {
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(os.Stderr)
+	s, hs, _ := setup(t)
+	for _, n := range []string{"a.lige", "b.lige", "coolstuff"} {
+		if err := s.Store.Request(n, "owner of "+n); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Store.Decide(n, "approve", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zones, tokens := t.TempDir(), filepath.Join(t.TempDir(), "tokens.json")
+	if err := s.Store.Publish(zones, tokens); err != nil {
+		t.Fatal(err)
+	}
+	published := func() string {
+		z, _ := os.ReadFile(filepath.Join(zones, "lige.zone"))
+		z2, _ := os.ReadFile(filepath.Join(zones, "coolstuff.zone"))
+		tk, _ := os.ReadFile(tokens)
+		return string(z) + string(z2) + string(tk)
+	}
+	before := published()
+
+	restore := breakFile(t, s.Store.path("registry.json"))
+	if err := s.Store.Publish(zones, tokens); err == nil {
+		t.Error("published without knowing the names")
+	}
+	_, owner, _ := ed25519.GenerateKey(rand.Reader)
+	for _, kind := range []string{"claim", "status"} {
+		if code, r := call(t, hs, owner, kind, "new.lige", ""); code != 503 || strings.Contains(r.Error, s.Store.Cfg.Dir) {
+			t.Errorf("%s: %d %q", kind, code, r.Error)
+		}
+	}
+	// Resolvers and the search crawler keep their last list on an error;
+	// a short list would make them drop everything.
+	for _, path := range []string{"/", "/v1/domains", "/v1/endings"} {
+		resp, err := http.Get(hs.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 503 {
+			t.Errorf("%s: %d, want 503", path, resp.StatusCode)
+		}
+	}
+	restore()
+
+	if published() != before {
+		t.Error("the published files changed")
+	}
+	if all, err := s.Store.List(""); err != nil || len(all) != 3 {
+		t.Errorf("names left: %v, %v", all, err)
+	}
+}
+
+// The same goes for the fixed records and tokens in base/.
+func TestUnreadableBaseFilesStopPublishing(t *testing.T) {
+	s, _, _ := setup(t)
+	base := filepath.Join(s.Store.Cfg.Dir, "base")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for f, data := range map[string]string{"selfnet.zone": "ns1 IN A 192.0.2.1\n", "tokens.json": `{"tok":["hello.selfnet"]}`} {
+		if err := os.WriteFile(filepath.Join(base, f), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zones, tokens := t.TempDir(), filepath.Join(t.TempDir(), "tokens.json")
+	if err := s.Store.Publish(zones, tokens); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"selfnet.zone", "tokens.json"} {
+		restore := breakFile(t, filepath.Join(base, f))
+		if err := s.Store.Publish(zones, tokens); err == nil {
+			t.Errorf("published without base/%s", f)
+		}
+		restore()
+		z, _ := os.ReadFile(filepath.Join(zones, "selfnet.zone"))
+		tk, _ := os.ReadFile(tokens)
+		if !strings.Contains(string(z), "ns1 IN A") || !strings.Contains(string(tk), "hello.selfnet") {
+			t.Errorf("base/%s unreadable: fixed records or tokens were dropped", f)
+		}
+	}
+}
+
+func TestPublishingAtTheSameTime(t *testing.T) {
+	s, _, _ := setup(t)
+	s.Store.Cfg.MaxPending = 100
+	zones, tokens := t.TempDir(), filepath.Join(t.TempDir(), "tokens.json")
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Go(func() {
+			name := fmt.Sprintf("site%d.lige", i)
+			if err := s.Store.Request(name, "k"); err != nil {
+				t.Error(err)
+			}
+			if err := s.Store.Decide(name, "approve", ""); err != nil {
+				t.Error(err)
+			}
+			if err := s.Store.Publish(zones, tokens); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	z, _ := os.ReadFile(filepath.Join(zones, "lige.zone"))
+	if n := strings.Count(string(z), "\nsite"); n != 40 {
+		t.Errorf("%d sites published, want 40", n)
 	}
 }

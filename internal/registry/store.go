@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -128,27 +129,52 @@ type state struct {
 
 func (s *Store) path(f string) string { return filepath.Join(s.Cfg.Dir, f) }
 
+// load reads registry.json. Only a missing file means an empty registry:
+// taking any other error for one would switch every site off, and the next
+// save would erase all the names.
+func (s *Store) load() (*state, error) {
+	st := &state{}
+	b, err := os.ReadFile(s.path("registry.json"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if err == nil {
+		if err := json.Unmarshal(b, st); err != nil {
+			return nil, fmt.Errorf("registry.json is corrupt: %w", err)
+		}
+	}
+	if st.Domains == nil {
+		st.Domains = map[string]*Domain{}
+	}
+	return st, nil
+}
+
 // Update runs fn on the locked state and saves it if fn returns nil.
-// Read-only callers pass a fn that returns errNoSave.
+// Read-only callers pass a fn that returns errNoSave. Trouble with the
+// files is an errStorage; anything else is fn's own error.
 func (s *Store) Update(fn func(st *state) error) error {
-	if err := os.MkdirAll(s.Cfg.Dir, 0o700); err != nil {
+	storage := func(err error) error {
+		if err != nil {
+			err = fmt.Errorf("%w: %w", errStorage, err)
+		}
 		return err
+	}
+	if err := os.MkdirAll(s.Cfg.Dir, 0o700); err != nil {
+		return storage(err)
 	}
 	lf, err := os.OpenFile(s.path(".lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return err
+		return storage(err)
 	}
 	defer lf.Close()
 	if err := lockFile(lf); err != nil {
-		return err
+		return storage(err)
 	}
 	defer unlockFile(lf)
 
-	st := &state{Domains: map[string]*Domain{}}
-	if b, err := os.ReadFile(s.path("registry.json")); err == nil {
-		if err := json.Unmarshal(b, st); err != nil {
-			return fmt.Errorf("registry.json is corrupt: %w", err)
-		}
+	st, err := s.load()
+	if err != nil {
+		return storage(err)
 	}
 	if err := fn(st); err != nil {
 		if errors.Is(err, errNoSave) {
@@ -159,12 +185,16 @@ func (s *Store) Update(fn func(st *state) error) error {
 	b, _ := json.MarshalIndent(st, "", "  ")
 	tmp := s.path("registry.json.tmp")
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
+		return storage(err)
 	}
-	return os.Rename(tmp, s.path("registry.json"))
+	return storage(os.Rename(tmp, s.path("registry.json")))
 }
 
-var errNoSave = errors.New("no save")
+var (
+	errNoSave  = errors.New("no save")
+	errStorage = errors.New("can't use the registry's files")
+	errNoName  = errors.New("no such name")
+)
 
 // View reads the state without saving.
 func (s *Store) View(fn func(st *state)) error {
@@ -269,22 +299,24 @@ func (s *Store) RequestWith(name, owner, purpose string, dynamic bool) error {
 	return err
 }
 
-// Get returns a copy of a domain.
-func (s *Store) Get(name string) (Domain, bool) {
-	var d Domain
-	var ok bool
-	s.View(func(st *state) {
-		if p, found := st.Domains[strings.ToLower(name)]; found {
-			d, ok = *p, true
+// Get returns a copy of a domain, or errNoName.
+func (s *Store) Get(name string) (d Domain, err error) {
+	found := false
+	err = s.View(func(st *state) {
+		if p, ok := st.Domains[strings.ToLower(name)]; ok {
+			d, found = *p, true
 		}
 	})
-	return d, ok
+	if err == nil && !found {
+		err = errNoName
+	}
+	return d, err
 }
 
 // List returns domains sorted by name, optionally filtered by status.
-func (s *Store) List(only Status) []Domain {
+func (s *Store) List(only Status) ([]Domain, error) {
 	var out []Domain
-	s.View(func(st *state) {
+	err := s.View(func(st *state) {
 		for _, d := range st.Domains {
 			if only == "" || d.Status == only {
 				out = append(out, *d)
@@ -292,7 +324,7 @@ func (s *Store) List(only Status) []Domain {
 		}
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
+	return out, err
 }
 
 // pastTense names each admin action in the public log.
@@ -399,8 +431,8 @@ func (s *Store) Transfer(name, newOwner, by string) error {
 }
 
 // Touch extends an active domain's term (sites renew by checking in).
-func (s *Store) Touch(name string) {
-	s.Update(func(st *state) error {
+func (s *Store) Touch(name string) error {
+	return s.Update(func(st *state) error {
 		if d, ok := st.Domains[name]; ok && d.Status == Active {
 			d.Expires = time.Now().UTC().Add(s.Cfg.Term)
 			return nil
@@ -411,10 +443,10 @@ func (s *Store) Touch(name string) {
 
 // Endings lists every ending open for registration: the configured ones
 // plus approved endings.
-func (s *Store) Endings() []string {
+func (s *Store) Endings() ([]string, error) {
 	var out []string
-	s.View(func(st *state) { out = s.endings(st) })
-	return out
+	err := s.View(func(st *state) { out = s.endings(st) })
+	return out, err
 }
 
 func (s *Store) endings(st *state) []string {
@@ -475,9 +507,14 @@ func (s *Store) Describe(name, owner, purpose string, dynamic bool) error {
 
 // Waiting lists what needs an admin: pending requests and active sites
 // that asked to become dynamic.
-func (s *Store) Waiting() []Domain {
+func (s *Store) Waiting() ([]Domain, error) {
+	all, err := s.List("")
+	return waiting(all), err
+}
+
+func waiting(all []Domain) []Domain {
 	var out []Domain
-	for _, d := range s.List("") {
+	for _, d := range all {
 		if d.Status == Pending || (d.Status == Active && d.DynamicRequested) {
 			out = append(out, d)
 		}

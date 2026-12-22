@@ -65,6 +65,8 @@ Always write a reason. It's shown to the owner and goes into the public log (`ht
 | `tokens.json` | Generated relay tokens |
 | `issuing/` | The issuing CA that signs site certificates. **Secret** |
 
+If `registry.json` can't be read, the registry changes nothing and answers "can't read its records right now" until you repair the file or put a backup in its place; `./selfnet-registry list` says what's wrong. Sites that are online stay online.
+
 The **root** CA key is not on the relay host. It's in `ca/root.key` on the admin's offline machine and is only needed to create a new issuing CA (every 3 years, or after a compromise). Keep it offline and backed up.
 
 ## If the relay host is compromised

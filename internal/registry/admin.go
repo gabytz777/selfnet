@@ -208,6 +208,12 @@ func (s *Server) admin(w http.ResponseWriter, hr *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if req.Action == "list" {
+		all, err := s.Store.List("")
+		if err != nil {
+			log.Printf("registry: %v", err)
+			fail(503, err.Error())
+			return
+		}
 		conv := func(ds []Domain) []adminDomain {
 			out := []adminDomain{}
 			for _, d := range ds {
@@ -215,7 +221,7 @@ func (s *Server) admin(w http.ResponseWriter, hr *http.Request) {
 			}
 			return out
 		}
-		json.NewEncoder(w).Encode(map[string]any{"admin": label, "waiting": conv(s.Store.Waiting()), "all": conv(s.Store.List(""))})
+		json.NewEncoder(w).Encode(map[string]any{"admin": label, "waiting": conv(waiting(all)), "all": conv(all)})
 		return
 	}
 	if !slices.Contains([]string{"approve", "reject", "suspend", "restore", "static", "delete"}, req.Action) {

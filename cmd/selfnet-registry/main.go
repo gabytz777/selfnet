@@ -80,10 +80,11 @@ func main() {
 		log.Printf("selfnet-registry: %s, open endings %s", *listen, *nsList)
 		log.Fatal(srv.ListenAndServeTLS("", ""))
 	case "pending", "list":
-		list := st.List("")
+		list, err := st.List("")
 		if cmd == "pending" {
-			list = st.Waiting()
+			list, err = st.Waiting()
 		}
+		check(err)
 		tw := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
 		fmt.Fprintln(tw, "NAME\tSTATUS\tKIND\tREQUESTED\tEXPIRES\tOWNER KEY")
 		for _, d := range list {

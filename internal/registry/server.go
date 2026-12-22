@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -63,6 +64,21 @@ func reply(w http.ResponseWriter, code int, r Response) {
 	json.NewEncoder(w).Encode(r)
 }
 
+// refuse answers with why a request failed. Trouble with the registry's own
+// files isn't the sender's fault, and its details are only for the log.
+func refuse(w http.ResponseWriter, code int, err error) {
+	if errors.Is(err, errStorage) {
+		unavailable(w, err)
+		return
+	}
+	reply(w, code, Response{Error: err.Error()})
+}
+
+func unavailable(w http.ResponseWriter, err error) {
+	log.Printf("registry: %v", err)
+	reply(w, 503, Response{Error: "the registry can't read its records right now; try again later"})
+}
+
 func (s *Server) api(w http.ResponseWriter, hr *http.Request) {
 	var req Request
 	if err := json.NewDecoder(io.LimitReader(hr.Body, 64<<10)).Decode(&req); err != nil {
@@ -89,7 +105,7 @@ func (s *Server) api(w http.ResponseWriter, hr *http.Request) {
 	switch req.Kind {
 	case "claim":
 		if err := s.Store.RequestWith(name, req.PubKey, req.Purpose, req.Dynamic); err != nil {
-			reply(w, 409, Response{Error: err.Error()})
+			refuse(w, 409, err)
 			return
 		}
 		log.Printf("registry: %s requested", name)
@@ -100,8 +116,12 @@ func (s *Server) api(w http.ResponseWriter, hr *http.Request) {
 		reply(w, 200, Response{Status: Pending, Message: msg})
 
 	case "status":
-		d, ok := s.Store.Get(name)
-		if !ok || d.Owner != req.PubKey {
+		d, err := s.Store.Get(name)
+		if errors.Is(err, errStorage) {
+			unavailable(w, err)
+			return
+		}
+		if err != nil || d.Owner != req.PubKey {
 			reply(w, 404, Response{Error: "you have no request for " + name})
 			return
 		}
@@ -114,7 +134,7 @@ func (s *Server) api(w http.ResponseWriter, hr *http.Request) {
 
 	case "describe":
 		if err := s.Store.Describe(name, req.PubKey, req.Purpose, req.Dynamic); err != nil {
-			reply(w, 409, Response{Error: err.Error()})
+			refuse(w, 409, err)
 			return
 		}
 		msg := "Description saved."
@@ -124,8 +144,12 @@ func (s *Server) api(w http.ResponseWriter, hr *http.Request) {
 		reply(w, 200, Response{Message: msg})
 
 	case "cert":
-		d, ok := s.Store.Get(name)
-		if !ok || d.Owner != req.PubKey || !live(&d) || IsEnding(d.Name) {
+		d, err := s.Store.Get(name)
+		if errors.Is(err, errStorage) {
+			unavailable(w, err)
+			return
+		}
+		if err != nil || d.Owner != req.PubKey || !live(&d) || IsEnding(d.Name) {
 			reply(w, 403, Response{Error: name + " is not an active site name for this key"})
 			return
 		}
@@ -134,7 +158,9 @@ func (s *Server) api(w http.ResponseWriter, hr *http.Request) {
 			reply(w, 400, Response{Error: err.Error()})
 			return
 		}
-		s.Store.Touch(d.Name) // checking in renews the name
+		if err := s.Store.Touch(d.Name); err != nil { // checking in renews the name
+			log.Printf("registry: renewing %s: %v", d.Name, err)
+		}
 		reply(w, 200, Response{Status: Active, Cert: cert, Expires: time.Now().Add(s.Store.Cfg.Term)})
 
 	default:
@@ -181,31 +207,49 @@ type publicDomain struct {
 	BuiltIn bool      `json:"builtin,omitempty"` // fixed site from base/tokens.json
 }
 
-func (s *Server) public() []publicDomain {
+func (s *Server) public() ([]publicDomain, error) {
+	list, err := s.Store.List("")
+	if err != nil {
+		return nil, err
+	}
 	var out []publicDomain
-	for _, d := range s.Store.List("") {
+	for _, d := range list {
 		if d.Status == Active || d.Status == Pending || d.Status == Suspended {
 			out = append(out, publicDomain{d.Name, d.Status, d.Expires, !IsEnding(d.Name), d.Purpose, d.Dynamic, false})
 		}
 	}
 	// Built-in sites run on fixed records and tokens, not claims.
-	for _, n := range s.Store.BaseSites() {
+	base, err := s.Store.BaseSites()
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range base {
 		out = append(out, publicDomain{Name: n, Status: Active, Site: true, Purpose: "Built into Selfnet", BuiltIn: true})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
+	return out, nil
 }
 
 // endingsList is what resolvers fetch to learn which endings to route.
 func (s *Server) endingsList(w http.ResponseWriter, _ *http.Request) {
+	list, err := s.Store.Endings()
+	if err != nil {
+		unavailable(w, err) // not a shorter list: resolvers would stop routing the rest
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "max-age=300")
-	json.NewEncoder(w).Encode(s.Store.Endings())
+	json.NewEncoder(w).Encode(list)
 }
 
 func (s *Server) domains(w http.ResponseWriter, _ *http.Request) {
+	list, err := s.public()
+	if err != nil {
+		unavailable(w, err)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(s.public())
+	json.NewEncoder(w).Encode(list)
 }
 
 //go:embed web/page.html
@@ -257,13 +301,22 @@ func static(ct string, b []byte) http.HandlerFunc {
 }
 
 func (s *Server) page(w http.ResponseWriter, _ *http.Request) {
+	domains, err := s.public()
+	var ns []string
+	if err == nil {
+		ns, err = s.Store.Endings()
+	}
+	if err != nil {
+		log.Printf("registry: %v", err)
+		http.Error(w, "The registry can't read its records right now. Try again later.", 503)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", csp)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	ns := s.Store.Endings()
 	// Examples use the network's own first ending, not whatever sorts first.
 	if c := s.Store.Cfg.Namespaces; len(c) > 0 {
 		ns = append([]string{c[0]}, slices.DeleteFunc(ns, func(n string) bool { return n == c[0] })...)
 	}
-	pageTmpl.Execute(w, map[string]any{"NS": ns, "Domains": s.public()})
+	pageTmpl.Execute(w, map[string]any{"NS": ns, "Domains": domains})
 }
