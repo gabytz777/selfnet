@@ -202,7 +202,9 @@ func (s *Server) admin(w http.ResponseWriter, hr *http.Request) {
 		return
 	}
 	label, ok := s.Store.Admins()[req.PubKey]
-	if !ok || !s.adminSeen.first(req.Sig) {
+	// Actions work once. Listing changes nothing and may be repeated: two
+	// in the same second have the same signature.
+	if !ok || (req.Action != "list" && !s.adminSeen.first(req.Sig)) {
 		http.NotFound(w, hr)
 		return
 	}

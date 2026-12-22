@@ -59,6 +59,10 @@ func TestAdminWeb(t *testing.T) {
 	if code != 200 || len(r["waiting"].([]any)) != 1 {
 		t.Fatalf("list: %d %v", code, r)
 	}
+	// Two lists in the same second are signed the same; that's no replay.
+	if code, _ := adminCall(t, hs.URL, listReq); code != 200 {
+		t.Fatalf("listing again: got %d, want 200", code)
+	}
 	// The base64 decoder skips newlines; a respelled signature is still a replay.
 	listReq.Sig = listReq.Sig[:10] + "\n" + listReq.Sig[10:]
 	if code, _ := adminCall(t, hs.URL, listReq); code != 404 {

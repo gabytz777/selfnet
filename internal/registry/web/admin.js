@@ -43,7 +43,7 @@ const kindLabel = { static: "site", dynamic: "app", "wants-dynamic": "wants to r
 const tag = (k) => el("span", { className: "tag " + k, textContent: kindLabel[k] || k });
 
 function waitingCard(d) {
-  const note = el("input", { placeholder: "Reason (shown to the owner, optional)", maxLength: 300 });
+  const note = el("input", { name: d.name, placeholder: "Reason (shown to the owner, optional)", maxLength: 300 });
   const act = (a) => async () => {
     if (a === "reject" && !note.value.trim() && !confirm("Reject " + d.name + " without a reason?")) return;
     try { const r = await admin(a, d.name, note.value.trim()); msg(r.ok); refresh(); }
@@ -60,6 +60,18 @@ function waitingCard(d) {
     el("div", { className: "row" }, note,
       el("button", { textContent: "Approve", onclick: act("approve") }),
       el("button", { className: "danger", textContent: "Reject", onclick: act("reject") })));
+}
+
+// This also runs on a timer, so half-typed reasons and the cursor survive.
+function drawWaiting(list) {
+  const box = $("waiting"), typed = new Map(), f = document.activeElement;
+  for (const n of box.querySelectorAll("input")) typed.set(n.name, n.value);
+  const at = box.contains(f) && f.tagName === "INPUT" ? [f.name, f.selectionStart, f.selectionEnd] : null;
+  box.replaceChildren(...(list.length ? list.map(waitingCard) : [el("p", { className: "muted", textContent: "Nothing waiting. 🎉" })]));
+  for (const n of box.querySelectorAll("input")) {
+    n.value = typed.get(n.name) || "";
+    if (at && at[0] === n.name) { n.focus(); n.setSelectionRange(at[1], at[2]); }
+  }
 }
 
 function actionsFor(d) {
@@ -108,16 +120,24 @@ function unlock() {
   $("nf").hidden = true; $("app").hidden = false;
 }
 
+let drawn = ""; // what is on the page; redrawing the same again would only close open menus
+let failed = false; // the last refresh failed, and the message says why
+
 async function refresh() {
   try {
     const r = await admin("list");
     unlock(); $("import").hidden = true; $("panel").hidden = false;
     $("who").textContent = r.admin || key.pub.slice(0, 12) + "…";
+    if (failed) { failed = false; msg(""); }
+    const now = JSON.stringify([r.waiting, r.all]);
+    if (now === drawn) return;
+    drawn = now;
     $("count").textContent = r.waiting.length;
-    $("waiting").replaceChildren(...(r.waiting.length ? r.waiting.map(waitingCard) : [el("p", { className: "muted", textContent: "Nothing waiting. 🎉" })]));
+    drawWaiting(r.waiting);
     all = r.all; drawAll();
   } catch (e) {
-    if (!$("panel").hidden) msg(e.message, true);
+    if (e.code && e.code !== 404) unlock(); // the key was accepted, but the registry has a problem
+    if (!$("app").hidden) { failed = true; msg(e.message, true); }
   }
 }
 
