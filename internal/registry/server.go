@@ -138,7 +138,9 @@ func (s *Server) api(w http.ResponseWriter, hr *http.Request) {
 			return
 		}
 		msg := "Description saved."
-		if req.Dynamic {
+		if d, err := s.Store.Get(name); err == nil && d.Dynamic {
+			msg = "Description saved. The site is still approved to run an app."
+		} else if err == nil && d.DynamicRequested {
 			msg = "Saved. An admin will review the dynamic request; check back with status."
 		}
 		reply(w, 200, Response{Message: msg})

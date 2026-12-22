@@ -489,3 +489,40 @@ func TestPublishingAtTheSameTime(t *testing.T) {
 		t.Errorf("%d sites published, want 40", n)
 	}
 }
+
+func TestDescribeKeepsTheApp(t *testing.T) {
+	s, hs, _ := setup(t)
+	_, owner, _ := ed25519.GenerateKey(rand.Reader)
+	describe := func(purpose string, dynamic bool) (int, Response) {
+		r := Request{Kind: "describe", Name: "app.lige", Purpose: purpose, Dynamic: dynamic}
+		r.Sign(owner)
+		b, _ := json.Marshal(r)
+		resp, err := http.Post(hs.URL+"/v1/request", "application/json", bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out Response
+		json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	call(t, hs, owner, "claim", "app.lige", "")
+	s.Store.Decide("app.lige", "approve", "")
+	if _, r := describe("a chat server", true); !strings.Contains(r.Message, "review") {
+		t.Fatalf("asking for an app: %+v", r)
+	}
+	// Fixing a typo keeps the request, and later the approval.
+	if _, r := describe("a chat server for friends", false); !strings.Contains(r.Message, "review") {
+		t.Fatalf("while waiting: %+v", r)
+	}
+	s.Store.Decide("app.lige", "approve", "")
+	if code, r := describe("a chat server for my friends", false); code != 200 || !strings.Contains(r.Message, "still approved") {
+		t.Fatalf("once approved: %d %+v", code, r)
+	}
+	if d, _ := s.Store.Get("app.lige"); !d.Dynamic || d.DynamicRequested || d.Purpose != "a chat server for my friends" {
+		t.Fatalf("%+v", d)
+	}
+	if code, _ := describe("chat", false); code == 200 {
+		t.Fatal("an app may not drop its description")
+	}
+}

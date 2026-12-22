@@ -469,14 +469,12 @@ func (s *Store) open(st *state, ns string) bool {
 	return false
 }
 
-// Describe updates what an active site hosts; asking for dynamic puts it
-// back in front of the admin.
+// Describe updates what a site hosts; asking for dynamic puts it back in
+// front of the admin. Without dynamic, a site that already is (or asked to
+// be) dynamic stays that way: only an admin takes that away.
 func (s *Store) Describe(name, owner, purpose string, dynamic bool) error {
-	purpose, err := checkPurpose(purpose, dynamic)
-	if err != nil {
-		return err
-	}
-	err = s.Update(func(st *state) error {
+	asked := false
+	err := s.Update(func(st *state) error {
 		d, ok := st.Domains[name]
 		if !ok || d.Owner != owner {
 			return fmt.Errorf("you have no request for %s", name)
@@ -484,20 +482,20 @@ func (s *Store) Describe(name, owner, purpose string, dynamic bool) error {
 		if IsEnding(name) {
 			return errors.New("endings can't be dynamic")
 		}
-		d.Purpose = purpose
-		switch {
-		case dynamic && d.Status == Pending:
+		asked = dynamic && !d.Dynamic
+		p, err := checkPurpose(purpose, dynamic || d.Dynamic || d.DynamicRequested)
+		if err != nil {
+			return err
+		}
+		purpose, d.Purpose = p, p
+		if asked {
 			d.DynamicRequested = true
-		case dynamic && !d.Dynamic:
-			d.DynamicRequested = true
-		case !dynamic:
-			d.Dynamic, d.DynamicRequested = false, false
 		}
 		return nil
 	})
 	if err == nil {
 		act := "described"
-		if dynamic {
+		if asked {
 			act = "asked for dynamic"
 		}
 		s.logEvent(Event{Action: act, Name: name, By: "owner:" + short(owner), Detail: purpose})
