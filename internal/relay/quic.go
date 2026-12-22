@@ -100,7 +100,7 @@ func (r *Relay) handleQUICStream(c *quic.Conn, st *quic.Stream, local map[string
 	defer st.Close()
 	br := bufio.NewReaderSize(st, 512)
 	_ = st.SetReadDeadline(time.Now().Add(10 * time.Second))
-	line, err := br.ReadString('\n')
+	line, err := readLine(br)
 	_ = st.SetReadDeadline(time.Time{})
 	if err != nil {
 		st.CancelRead(1)

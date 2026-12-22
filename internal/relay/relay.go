@@ -104,10 +104,10 @@ func authorizeWith(tokens map[string][]string, h Hello) error {
 func (r *Relay) handleAgent(c net.Conn) {
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	br := bufio.NewReader(c)
-	line, err := br.ReadBytes('\n')
+	line, err := readLine(br)
 	var h Hello
 	if err == nil {
-		err = json.Unmarshal(line, &h)
+		err = json.Unmarshal([]byte(line), &h)
 	}
 	if err == nil && len(h.Names) == 0 {
 		err = errors.New("no names")
@@ -274,6 +274,24 @@ func (r *Relay) handlePublic(c net.Conn) {
 		return
 	}
 	pipe(c, st)
+}
+
+// maxLine limits the first line of a connection or stream, which is read
+// before anyone has logged in. It has room for hundreds of names.
+const maxLine = 64 << 10
+
+func readLine(br *bufio.Reader) (string, error) {
+	var line []byte
+	for {
+		part, err := br.ReadSlice('\n')
+		line = append(line, part...)
+		if len(line) > maxLine {
+			return "", errors.New("first line is too long")
+		}
+		if err != bufio.ErrBufferFull {
+			return string(line), err
+		}
+	}
 }
 
 // pipe copies both ways until either side finishes.

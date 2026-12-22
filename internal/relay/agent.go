@@ -78,7 +78,7 @@ func (a *Agent) session(ctx context.Context) error {
 	}
 	br := bufio.NewReader(c)
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
-	line, err := br.ReadString('\n')
+	line, err := readLine(br)
 	if err != nil {
 		return err
 	}
@@ -105,7 +105,7 @@ func (a *Agent) session(ctx context.Context) error {
 func (a *Agent) forward(st net.Conn) {
 	defer st.Close()
 	br := bufio.NewReader(st)
-	if _, err := br.ReadString('\n'); err != nil { // requested name; one backend for now
+	if _, err := readLine(br); err != nil { // requested name; one backend for now
 		return
 	}
 	be, err := net.DialTimeout("tcp", a.Backend, 5*time.Second)
@@ -136,7 +136,7 @@ func (a *Agent) sessionQUIC(ctx context.Context) error {
 		return err
 	}
 	_ = ctl.SetReadDeadline(time.Now().Add(10 * time.Second))
-	line, err := bufio.NewReader(ctl).ReadString('\n')
+	line, err := readLine(bufio.NewReader(ctl))
 	if err != nil {
 		return err
 	}
@@ -157,7 +157,7 @@ func (a *Agent) sessionQUIC(ctx context.Context) error {
 func (a *Agent) forwardStream(st *quic.Stream) {
 	defer st.Close()
 	br := bufio.NewReader(st)
-	if _, err := br.ReadString('\n'); err != nil {
+	if _, err := readLine(br); err != nil {
 		return
 	}
 	be, err := net.DialTimeout("tcp", a.Backend, 5*time.Second)
