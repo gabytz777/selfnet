@@ -558,3 +558,12 @@ func TestExpiredNames(t *testing.T) {
 		t.Errorf("restored, but still offline: %+v", d)
 	}
 }
+
+func TestPurposeLimitCountsCharacters(t *testing.T) {
+	if _, err := checkPurpose(strings.Repeat("ő", MaxPurpose), false); err != nil {
+		t.Error(err)
+	}
+	if _, err := checkPurpose(strings.Repeat("ő", MaxPurpose+1), false); err == nil {
+		t.Error("over the limit, but accepted")
+	}
+}

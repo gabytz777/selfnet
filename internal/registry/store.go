@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"selfnet/internal/trust"
 )
@@ -248,12 +249,12 @@ func short(key string) string {
 // Request records a new pending name for owner.
 func (s *Store) Request(name, owner string) error { return s.RequestWith(name, owner, "", false) }
 
-// MaxPurpose limits the description of what a site hosts.
+// MaxPurpose limits the description of what a site hosts, in characters.
 const MaxPurpose = 500
 
 func checkPurpose(purpose string, dynamic bool) (string, error) {
 	purpose = strings.TrimSpace(purpose)
-	if len(purpose) > MaxPurpose {
+	if utf8.RuneCountInString(purpose) > MaxPurpose {
 		return "", fmt.Errorf("keep the description under %d characters", MaxPurpose)
 	}
 	if dynamic && len(purpose) < 10 {
