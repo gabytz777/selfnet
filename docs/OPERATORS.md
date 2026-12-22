@@ -31,7 +31,7 @@ issue relay.selfnet
 issue registry.selfnet admin.registry.selfnet
 ```
 
-You get `ns1.crt/key`, `relay.crt/key` and `registry.crt/key`. The `.crt` files contain the full chain.
+You get `ns1.crt/key`, `relay.crt/key` and `registry.crt/key`. The `.crt` files contain the full chain. They last 90 days, and you don't have to renew them: see [Certificates](#operational-notes).
 
 ## 2. Point the clients at your network
 
@@ -105,6 +105,8 @@ What it crawls, and how gently:
 ## Operational notes
 
 - **Updating a running binary:** upload it under a new name and `mv` it into place; Linux refuses to overwrite a running program ("text file busy").
+- **Certificates:** the registry renews every service certificate in the folder of its own one (`~/selfnet/*.crt`) 30 days before it ends. The services start using a new file within a minute, without a restart. A service that runs on another machine needs a new certificate from `selfnet-ca issue` in time; it logs a warning when fewer than 20 days are left.
+- **Issuing CA:** it lasts 3 years, and every certificate ends with it. The registry's log warns 90 days before. Make a new one with `selfnet-ca intermediate`, put it in `issuing/` and restart the registry.
 - **UDP buffers:** quic-go warns if it can't enlarge the UDP buffers. It still works; to silence it, raise `net.core.rmem_max`/`wmem_max`.
 - **Backups:** `registry/registry.json` (owners and tokens) and `issuing/`. Both are secret.
 - **Compromise:** see [REGISTRY-ADMIN.md](REGISTRY-ADMIN.md#if-the-relay-host-is-compromised).

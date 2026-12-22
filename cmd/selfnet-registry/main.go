@@ -64,19 +64,38 @@ func main() {
 		im, err := ca.Load(filepath.Join(*caDir, "ca.crt"), filepath.Join(*caDir, "ca.key"))
 		check(err)
 		publish()
+		const certTerm = 90 * 24 * time.Hour
+		// Nobody else renews the certificates of the relay, the root DNS
+		// and this registry, which are kept in one folder.
+		var warned time.Time
+		renew := func() {
+			files, err := im.RenewFiles(filepath.Dir(*cert), certTerm)
+			for _, f := range files {
+				log.Printf("selfnet-registry: renewed %s", f)
+			}
+			if err != nil {
+				log.Printf("selfnet-registry: renewing certificates: %v", err)
+			}
+			if end := im.Cert.NotAfter; time.Until(end) < certTerm && time.Since(warned) > 24*time.Hour {
+				warned = time.Now()
+				log.Printf("selfnet-registry: the issuing CA ends on %s, and every certificate with it: make a new one with selfnet-ca intermediate, then restart the registry", end.Format("2006-01-02"))
+			}
+		}
+		renew()
 		go func() { // expired names drop out of DNS on their own
 			for range time.Tick(10 * time.Minute) {
 				if err := st.Publish(*zones, *tokens); err != nil {
 					log.Printf("selfnet-registry: publish: %v", err)
 				}
+				renew()
 			}
 		}()
-		kp, err := tls.LoadX509KeyPair(*cert, *key)
+		getCert, err := ca.ServeFiles(*cert, *key)
 		check(err)
-		rs := &registry.Server{Store: st, CA: im, CertTerm: 90 * 24 * time.Hour,
+		rs := &registry.Server{Store: st, CA: im, CertTerm: certTerm,
 			Publish: func() error { return st.Publish(*zones, *tokens) }}
 		srv := &http.Server{Addr: *listen, Handler: rs.Handler(),
-			TLSConfig: &tls.Config{Certificates: []tls.Certificate{kp}}, ReadHeaderTimeout: 10 * time.Second}
+			TLSConfig: &tls.Config{GetCertificate: getCert}, ReadHeaderTimeout: 10 * time.Second}
 		log.Printf("selfnet-registry: %s, open endings %s", *listen, *nsList)
 		log.Fatal(srv.ListenAndServeTLS("", ""))
 	case "pending", "list":

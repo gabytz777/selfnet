@@ -10,6 +10,7 @@ import (
 
 	"github.com/miekg/dns"
 
+	"selfnet/internal/ca"
 	"selfnet/internal/zone"
 )
 
@@ -32,12 +33,12 @@ func main() {
 		}
 	}
 	if *tlsListen != "" {
-		kp, err := tls.LoadX509KeyPair(*cert, *key)
+		getCert, err := ca.ServeFiles(*cert, *key)
 		if err != nil {
 			log.Fatal(err)
 		}
 		srv := &dns.Server{Addr: *tlsListen, Net: "tcp-tls", Handler: h,
-			TLSConfig: &tls.Config{Certificates: []tls.Certificate{kp}, MinVersion: tls.VersionTLS12}}
+			TLSConfig: &tls.Config{GetCertificate: getCert, MinVersion: tls.VersionTLS12}}
 		go func() { errc <- srv.ListenAndServe() }()
 	}
 	log.Printf("selfnet-root: zones from %s (plain %q, DoT %q)", *zonesDir, *listen, *tlsListen)

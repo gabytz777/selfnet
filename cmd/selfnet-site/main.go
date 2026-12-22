@@ -2,11 +2,14 @@
 package main
 
 import (
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
 	"time"
+
+	"selfnet/internal/ca"
 )
 
 func main() {
@@ -24,7 +27,12 @@ func main() {
 <p>You reached <b>%s</b> over HTTPS, resolved by Selfnet DNS and verified by the Selfnet CA.</p>
 <p><small>%s</small></p></body></html>`, r.Host, time.Now().Format(time.RFC1123))
 	})
-	srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	getCert, err := ca.ServeFiles(*cert, *key)
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second,
+		TLSConfig: &tls.Config{GetCertificate: getCert}}
 	log.Printf("selfnet-site: HTTPS on %s", *listen)
-	log.Fatal(srv.ListenAndServeTLS(*cert, *key))
+	log.Fatal(srv.ListenAndServeTLS("", ""))
 }

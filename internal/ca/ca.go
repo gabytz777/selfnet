@@ -139,8 +139,12 @@ type Leaf struct {
 }
 
 // IssueKey signs a server certificate for a public key the requester
-// generated (they keep the private key).
+// generated (they keep the private key). It refuses names outside the CA's
+// constraints itself rather than relying only on clients to reject them.
 func (a *Authority) IssueKey(names []string, pub crypto.PublicKey, validity time.Duration) (*x509.Certificate, error) {
+	if len(names) == 0 {
+		return nil, errors.New("no names given")
+	}
 	for _, n := range names {
 		if !a.permits(n) {
 			return nil, fmt.Errorf("this CA can't sign %q (real internet ending, or outside its namespaces)", n)
@@ -159,6 +163,11 @@ func (a *Authority) IssueKey(names []string, pub crypto.PublicKey, validity time
 		NotAfter:     now.Add(validity),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	// Nobody accepts a certificate after its issuer has ended. Say so in
+	// the certificate, so it's renewed in time.
+	if tmpl.NotAfter.After(a.Cert.NotAfter) {
+		tmpl.NotAfter = a.Cert.NotAfter
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, a.Cert, pub, a.Key)
 	if err != nil {
@@ -176,40 +185,13 @@ func (a *Authority) ChainPEM(leaf *x509.Certificate) []byte {
 	return out
 }
 
-// Issue signs a server certificate. It refuses names outside the CA's
-// constraints itself rather than relying only on clients to reject them.
+// Issue signs a server certificate for a new key.
 func (a *Authority) Issue(names []string, validity time.Duration) (*Leaf, error) {
-	if len(names) == 0 {
-		return nil, errors.New("no names given")
-	}
-	for _, n := range names {
-		if !a.permits(n) {
-			return nil, fmt.Errorf("this CA can't sign %q (real internet ending, or outside its namespaces)", n)
-		}
-	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}
-	sn, err := serial()
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now()
-	tmpl := &x509.Certificate{
-		SerialNumber: sn,
-		Subject:      pkix.Name{CommonName: names[0]},
-		DNSNames:     names,
-		NotBefore:    now.Add(-time.Hour),
-		NotAfter:     now.Add(validity),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, a.Cert, &key.PublicKey, a.Key)
-	if err != nil {
-		return nil, err
-	}
-	cert, err := x509.ParseCertificate(der)
+	cert, err := a.IssueKey(names, &key.PublicKey, validity)
 	if err != nil {
 		return nil, err
 	}

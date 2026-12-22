@@ -16,6 +16,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 
+	"selfnet/internal/ca"
 	"selfnet/internal/relay"
 )
 
@@ -39,7 +40,7 @@ func main() {
 	if err := json.Unmarshal(raw, &tok); err != nil {
 		log.Fatalf("tokens: %v", err)
 	}
-	kp, err := tls.LoadX509KeyPair(*cert, *key)
+	getCert, err := ca.ServeFiles(*cert, *key)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -68,7 +69,7 @@ func main() {
 
 	errc := make(chan error, 3)
 	if *agents != "" {
-		al, err := tls.Listen("tcp", *agents, &tls.Config{Certificates: []tls.Certificate{kp}, MinVersion: tls.VersionTLS13})
+		al, err := tls.Listen("tcp", *agents, &tls.Config{GetCertificate: getCert, MinVersion: tls.VersionTLS13})
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -84,7 +85,7 @@ func main() {
 		go func() { errc <- r.ServePublic(pl) }()
 	}
 	if *quicAddr != "" {
-		qc := &tls.Config{Certificates: []tls.Certificate{kp}, NextProtos: []string{relay.ALPN}, MinVersion: tls.VersionTLS13}
+		qc := &tls.Config{GetCertificate: getCert, NextProtos: []string{relay.ALPN}, MinVersion: tls.VersionTLS13}
 		ql, err := quic.ListenAddr(*quicAddr, qc, relay.QUICConfig())
 		if err != nil {
 			log.Fatal(err)
