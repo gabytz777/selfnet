@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"os"
 	"testing"
 )
 
@@ -104,5 +107,28 @@ func TestAdminHost(t *testing.T) {
 		if isAdminHost(h) != want {
 			t.Errorf("isAdminHost(%q) = %v", h, !want)
 		}
+	}
+}
+
+// admins.txt may have been edited by hand, so its last line may have no
+// newline.
+func TestAddAdminAfterAHandEdit(t *testing.T) {
+	s, _, _ := setup(t)
+	key := func() string {
+		pub, _, _ := ed25519.GenerateKey(rand.Reader)
+		return base64.StdEncoding.EncodeToString(pub)
+	}
+	byHand, added, last := key(), key(), key()
+	if err := os.WriteFile(s.Store.path("admins.txt"), []byte("# the team\n"+byHand+" ana"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{added, last} {
+		if err := s.Store.AddAdmin(k, "laptop"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]string{byHand: "ana", added: "laptop", last: "laptop"}
+	if got := s.Store.Admins(); !maps.Equal(got, want) {
+		t.Fatalf("admins: %v, want %v", got, want)
 	}
 }

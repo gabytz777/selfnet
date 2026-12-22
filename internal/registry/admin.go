@@ -113,7 +113,14 @@ func (s *Store) AddAdmin(pub, label string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = fmt.Fprintf(f, "%s %s\n", pub, strings.ReplaceAll(label, "\n", " "))
+	line := fmt.Sprintf("%s %s\n", pub, strings.ReplaceAll(label, "\n", " "))
+	// An editor may have left out the last line's newline.
+	if b, err := os.ReadFile(f.Name()); err != nil {
+		return err
+	} else if len(b) > 0 && b[len(b)-1] != '\n' {
+		line = "\n" + line
+	}
+	_, err = f.WriteString(line)
 	if err == nil {
 		s.logEvent(Event{Action: "admin added", Name: short(pub), By: "registry shell", Detail: label})
 	}
