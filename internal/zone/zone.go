@@ -51,9 +51,15 @@ func Parse(r io.Reader, origin, name string) (*Zone, error) {
 }
 
 // Lookup answers a question. found is false for NXDOMAIN.
-// Answers follow one CNAME hop inside the zone.
+// Answers follow CNAMEs inside the zone.
 func (z *Zone) Lookup(name string, qtype uint16) (answers []dns.RR, found bool) {
+	return z.lookup(name, qtype, map[string]bool{})
+}
+
+// lookup visits each name once, so CNAMEs that point at each other end.
+func (z *Zone) lookup(name string, qtype uint16, seen map[string]bool) (answers []dns.RR, found bool) {
 	name = strings.ToLower(dns.Fqdn(name))
+	seen[name] = true
 	rrs, found := z.records[name]
 	if !found {
 		// Wildcard (RFC 4592, simplified): *.mysite.lige covers play.mysite.lige
@@ -84,8 +90,10 @@ func (z *Zone) Lookup(name string, qtype uint16) (answers []dns.RR, found bool) 
 			answers = append(answers, dns.Copy(rr))
 		} else if cname, ok := rr.(*dns.CNAME); ok && qtype != dns.TypeCNAME {
 			answers = append(answers, dns.Copy(rr))
-			more, _ := z.Lookup(cname.Target, qtype)
-			answers = append(answers, more...)
+			if !seen[strings.ToLower(cname.Target)] {
+				more, _ := z.lookup(cname.Target, qtype, seen)
+				answers = append(answers, more...)
+			}
 		}
 	}
 	return answers, true

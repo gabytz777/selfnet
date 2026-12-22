@@ -65,3 +65,16 @@ func TestWildcard(t *testing.T) {
 		t.Fatalf("wildcard leaked to sibling: %v", m)
 	}
 }
+
+// Two CNAMEs that point at each other used to crash the DNS server.
+func TestCNAMEsInACircle(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "lige.zone"), []byte("$TTL 60\n"+soa+
+		"a IN CNAME b\nb IN CNAME A\nself IN CNAME self\nc IN CNAME d\nd IN CNAME site\nsite IN A 10.0.0.2\n"), 0o644)
+	s := NewSet(dir)
+	for name, want := range map[string]int{"a.lige.": 2, "self.lige.": 1, "c.lige.": 3} {
+		if m := ask(s, name); m.Rcode != dns.RcodeSuccess || len(m.Answer) != want {
+			t.Errorf("%s: want %d records, got %v", name, want, m)
+		}
+	}
+}
