@@ -72,26 +72,34 @@ var prog = "selfnet-host"
 // Main runs a site-owner command; args start with the subcommand.
 func Main(program string, args []string) {
 	prog = program
-	if len(args) < 2 {
+	if len(args) == 0 || !slices.Contains(Commands, args[0]) {
 		usage()
 	}
-	cmd, name := args[0], strings.ToLower(strings.TrimSuffix(args[1], "."))
-	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
-	purpose := fs.String("purpose", "", "what the site will host (required for -dynamic)")
-	dynamic := fs.Bool("dynamic", false, "the site will run an app, not just files (needs admin approval)")
-	cfgDir := fs.String("config", defaultConfig(), "where your owner key and site certificates live")
-	relayURL := fs.String("relay", trust.Relay(), "relay (quic://host:port#name)")
+	cmd := args[0]
+	flags := flag.NewFlagSet(cmd, flag.ExitOnError)
+	flags.Usage = func() {
+		fmt.Fprint(os.Stderr, usageText()+"options:\n")
+		flags.PrintDefaults()
+	}
+	purpose := flags.String("purpose", "", "what the site will host (required for -dynamic)")
+	dynamic := flags.Bool("dynamic", false, "the site will run an app, not just files (needs admin approval)")
+	cfgDir := flags.String("config", defaultConfig(), "where your owner key and site certificates live")
+	relayURL := flags.String("relay", trust.Relay(), "relay (quic://host:port#name)")
 	subs := subFlag{}
-	fs.Var(subs, "sub", "extra subdomain: label=./folder (repeatable)")
-	// Accept flags before or after the folder argument.
+	flags.Var(subs, "sub", "extra subdomain: label=./folder (repeatable)")
+	// Accept flags before, between and after the name and the folder.
 	var pos []string
-	for args := args[2:]; ; {
-		_ = fs.Parse(args)
-		if fs.NArg() == 0 {
+	for args := args[1:]; ; {
+		_ = flags.Parse(args)
+		if flags.NArg() == 0 {
 			break
 		}
-		pos, args = append(pos, fs.Arg(0)), fs.Args()[1:]
+		pos, args = append(pos, flags.Arg(0)), flags.Args()[1:]
 	}
+	if len(pos) == 0 {
+		usage()
+	}
+	name, pos := strings.ToLower(strings.TrimSuffix(pos[0], ".")), pos[1:]
 
 	h := &host{cfg: *cfgDir, name: name, purpose: *purpose, dynamic: *dynamic}
 	h.init(*relayURL)
@@ -139,18 +147,20 @@ func Main(program string, args []string) {
 			fail("give the folder (or app address) to publish: %s serve %s ./site", prog, name)
 		}
 		h.serve(pos[0], subs)
-	default:
-		usage()
 	}
 }
 
-func usage() {
-	fmt.Fprintf(os.Stderr, `usage:
+func usageText() string {
+	return fmt.Sprintf(`usage:
   %[1]s claim NAME [-purpose "what it hosts"] [-dynamic]   request a name (or a new ENDING)
   %[1]s status NAME
   %[1]s describe NAME -purpose "what it hosts" [-dynamic]
   %[1]s serve NAME ./folder | http://127.0.0.1:PORT [-sub label=./folder|URL]
 `, prog)
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, usageText())
 	os.Exit(2)
 }
 

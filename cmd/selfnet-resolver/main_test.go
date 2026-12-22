@@ -53,3 +53,24 @@ func TestEndingsSurviveARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCommand(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"SelfnetSetup.exe"}, "setup"},
+		{[]string{"/usr/local/bin/selfnet"}, "help"},
+		{[]string{"selfnet", "--help"}, "help"},
+		{[]string{"selfnet", "-h"}, "help"},
+		{[]string{"selfnet", "--version"}, "version"},
+		{[]string{"selfnet", "version"}, "version"},
+		{[]string{"selfnet-resolver", "-listen", "127.0.0.1:53"}, "run"},
+		{[]string{"selfnet-resolver", "run", "-h"}, "run"},
+		{[]string{"selfnet", "claim", "--help"}, "claim"},
+	} {
+		if got := command(c.args); got != c.want {
+			t.Errorf("%v: got %q, want %q", c.args, got, c.want)
+		}
+	}
+}

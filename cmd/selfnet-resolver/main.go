@@ -51,22 +51,35 @@ Setup:
   selfnet version
 `
 
-func main() {
-	cmd := "setup" // the downloaded file, started with no arguments
-	switch strings.TrimSuffix(strings.ToLower(filepath.Base(os.Args[0])), ".exe") {
-	case "selfnet", "selfnet-host":
-		cmd = "help" // typed in a terminal: never start a second resolver
+// command is what a command line asks for.
+func command(args []string) string {
+	if len(args) > 1 {
+		switch a := args[1]; {
+		case slices.Contains([]string{"-h", "-help", "--help"}, a):
+			return "help"
+		case slices.Contains([]string{"-v", "-version", "--version"}, a):
+			return "version"
+		case strings.HasPrefix(a, "-"):
+			return "run" // just the resolver's flags
+		default:
+			return a
+		}
 	}
-	if len(os.Args) > 1 && slices.Contains(hostcmd.Commands, os.Args[1]) {
+	switch strings.TrimSuffix(strings.ToLower(filepath.Base(args[0])), ".exe") {
+	case "selfnet", "selfnet-host":
+		return "help" // typed in a terminal: never start a second resolver
+	}
+	return "setup" // the downloaded file, started with no arguments
+}
+
+func main() {
+	cmd := command(os.Args)
+	if slices.Contains(hostcmd.Commands, cmd) {
 		updateNotice()
 		hostcmd.Main("selfnet", os.Args[1:])
 		return
 	}
-	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "-") {
-		cmd = "run"
-	}
-	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
-		cmd = os.Args[1]
+	if len(os.Args) > 1 && cmd == os.Args[1] {
 		os.Args = append([]string{os.Args[0]}, os.Args[2:]...)
 	}
 	switch cmd {
@@ -85,7 +98,7 @@ func main() {
 		repairCmd(os.Args[1:])
 	case "update":
 		updateCmd(os.Args[1:])
-	case "version", "--version", "-v":
+	case "version":
 		fmt.Println("selfnet", version)
 	case "run":
 		if !runAsService(runResolver) {
@@ -93,7 +106,7 @@ func main() {
 		}
 	case "panel":
 		openPanel()
-	case "help", "-h", "--help":
+	case "help":
 		updateNotice()
 		fmt.Print(helpText)
 	case "sync-dns":
