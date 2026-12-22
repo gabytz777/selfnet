@@ -25,5 +25,5 @@ docker run --rm -v "$W:/build" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e 
 '
 cp "$W"/*.pkg.tar.zst "$REL/"
 rm -rf "$W"
-(cd "$REL" && sha256sum * > SHA256SUMS)
+(cd "$REL" && rm -f SHA256SUMS && sha256sum * > SHA256SUMS)
 ls "$REL"/*.pkg.tar.zst
