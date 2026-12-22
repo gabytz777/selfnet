@@ -125,9 +125,9 @@ func (s *Server) api(w http.ResponseWriter, hr *http.Request) {
 			reply(w, 404, Response{Error: "you have no request for " + name})
 			return
 		}
-		r := Response{Status: d.Status, Expires: d.Expires, Message: d.Note,
+		r := Response{Status: d.Current(), Expires: d.Expires, Message: d.Note,
 			Dynamic: d.Dynamic, DynamicRequested: d.DynamicRequested, Purpose: d.Purpose}
-		if d.Status == Active {
+		if r.Status == Active {
 			r.Token = d.Token
 		}
 		reply(w, 200, r)
@@ -216,7 +216,8 @@ func (s *Server) public() ([]publicDomain, error) {
 	}
 	var out []publicDomain
 	for _, d := range list {
-		if d.Status == Active || d.Status == Pending || d.Status == Suspended {
+		// Rejected and expired names are free again.
+		if c := d.Current(); c == Active || c == Pending || c == Suspended {
 			out = append(out, publicDomain{d.Name, d.Status, d.Expires, !IsEnding(d.Name), d.Purpose, d.Dynamic, false})
 		}
 	}

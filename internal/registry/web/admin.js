@@ -102,7 +102,7 @@ function drawAll() {
 // found", so visitors can't tell an admin page exists.
 function unlock() {
   if (!document.querySelector("link[rel=stylesheet]")) {
-    document.head.append(el("link", { rel: "stylesheet", href: "/style.css?v=5" }));
+    document.head.append(el("link", { rel: "stylesheet", href: "/style.css?v=6" }));
     document.title = "Selfnet Admin";
   }
   $("nf").hidden = true; $("app").hidden = false;

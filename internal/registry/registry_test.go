@@ -526,3 +526,35 @@ func TestDescribeKeepsTheApp(t *testing.T) {
 		t.Fatal("an app may not drop its description")
 	}
 }
+
+func TestExpiredNames(t *testing.T) {
+	s, hs, _ := setup(t)
+	_, owner, _ := ed25519.GenerateKey(rand.Reader)
+	call(t, hs, owner, "claim", "old.lige", "")
+	s.Store.Decide("old.lige", "approve", "")
+	expire := func() {
+		if err := s.Store.Update(func(st *state) error {
+			st.Domains["old.lige"].Expires = time.Now().Add(-time.Hour)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expire()
+	if list, err := s.public(); err != nil || len(list) != 0 {
+		t.Errorf("an expired name is still listed: %+v, %v", list, err)
+	}
+	if _, r := call(t, hs, owner, "status", "old.lige", ""); r.Status != Expired || r.Token != "" {
+		t.Errorf("owner sees %+v", r)
+	}
+	// A suspended name isn't free. If its term ran out meanwhile, restoring
+	// it has to bring the site back.
+	s.Store.Decide("old.lige", "suspend", "")
+	if list, _ := s.public(); len(list) != 1 || list[0].Status != Suspended {
+		t.Errorf("suspended: %+v", list)
+	}
+	s.Store.Decide("old.lige", "restore", "")
+	if d, _ := s.Store.Get("old.lige"); !live(&d) {
+		t.Errorf("restored, but still offline: %+v", d)
+	}
+}

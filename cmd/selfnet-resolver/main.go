@@ -39,7 +39,7 @@ const helpText = `Selfnet — an internet namespace of its own.
 
   selfnet panel                         open the control panel
   selfnet claim mysite.lige             request a name (or a whole new ending)
-  selfnet status mysite.lige            pending / active / rejected
+  selfnet status mysite.lige            pending / active / rejected / expired
   selfnet serve mysite.lige ./folder    publish a folder once approved
   selfnet claim app.lige -dynamic -purpose "what it is"
   selfnet serve app.lige http://127.0.0.1:3000   publish an app (dynamic sites)

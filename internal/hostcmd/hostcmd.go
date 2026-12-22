@@ -3,7 +3,7 @@
 //
 //	claim mysite.lige [-purpose "..."] [-dynamic]   ask the registry for a name
 //	claim myending                                  ask for a whole new ending
-//	status mysite.lige                              pending / active / rejected
+//	status mysite.lige                              pending / active / rejected / expired
 //	describe mysite.lige -purpose "..." [-dynamic]  say what the site hosts
 //	serve mysite.lige ./site                        publish a folder
 //	serve mysite.lige http://127.0.0.1:3000         publish an app (dynamic sites)
@@ -102,7 +102,9 @@ func Main(program string, args []string) {
 	case "status":
 		r := h.call("status", "")
 		fmt.Printf("%s: %s", name, r.Status)
-		if !r.Expires.IsZero() && strings.Contains(name, ".") {
+		if r.Status == registry.Expired {
+			fmt.Printf(" (since %s; claim it again to get it back)", r.Expires.Format("2006-01-02"))
+		} else if !r.Expires.IsZero() && strings.Contains(name, ".") {
 			fmt.Printf(" (until %s)", r.Expires.Format("2006-01-02"))
 		}
 		if r.Message != "" {
@@ -263,6 +265,9 @@ func (h *host) serve(dir string, subs subFlag) {
 		}
 	}
 	st := h.call("status", "")
+	if st.Status == registry.Expired {
+		fail("%s expired on %s; claim it again: %s claim %s", h.name, st.Expires.Format("2006-01-02"), prog, h.name)
+	}
 	if st.Status != registry.Active {
 		fail("%s is %s — it must be approved first (%s status %s)", h.name, st.Status, prog, h.name)
 	}

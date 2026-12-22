@@ -32,6 +32,8 @@ const (
 	Active    Status = "active"
 	Rejected  Status = "rejected"
 	Suspended Status = "suspended"
+	// Expired is never stored; see Current.
+	Expired Status = "expired"
 )
 
 // Domain is one registered (or requested) name, e.g. mysite.lige.
@@ -53,6 +55,15 @@ type Domain struct {
 	// DynamicRequested: waiting for an admin to approve that.
 	Dynamic          bool `json:"dynamic,omitempty"`
 	DynamicRequested bool `json:"dynamic_requested,omitempty"`
+}
+
+// Current is the status to show. An active name whose term is over no
+// longer works, and anyone can claim it.
+func (d *Domain) Current() Status {
+	if d.Status == Active && !live(d) {
+		return Expired
+	}
+	return d.Status
 }
 
 // Config is the registry's policy.
@@ -381,6 +392,9 @@ func (s *Store) DecideBy(name, action, note, by string) error {
 				return fmt.Errorf("%s is %s, not suspended", name, d.Status)
 			}
 			d.Status = Active
+			if !live(d) { // the term ran out while it was suspended
+				d.Expires = now.Add(s.Cfg.Term)
+			}
 		case "static":
 			if !d.Dynamic && !d.DynamicRequested {
 				return fmt.Errorf("%s is already static", name)
@@ -513,7 +527,7 @@ func (s *Store) Waiting() ([]Domain, error) {
 func waiting(all []Domain) []Domain {
 	var out []Domain
 	for _, d := range all {
-		if d.Status == Pending || (d.Status == Active && d.DynamicRequested) {
+		if c := d.Current(); c == Pending || (c == Active && d.DynamicRequested) {
 			out = append(out, d)
 		}
 	}

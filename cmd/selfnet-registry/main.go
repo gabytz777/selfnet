@@ -101,7 +101,7 @@ func main() {
 			case d.DynamicRequested:
 				kind = "WANTS DYNAMIC"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%.12s…\n", d.Name, d.Status, kind, d.Requested.Format("2006-01-02 15:04"), exp, d.Owner)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%.12s…\n", d.Name, d.Current(), kind, d.Requested.Format("2006-01-02 15:04"), exp, d.Owner)
 		}
 		tw.Flush()
 		for _, d := range list {

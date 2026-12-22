@@ -217,6 +217,7 @@ func (s *Server) admin(w http.ResponseWriter, hr *http.Request) {
 		conv := func(ds []Domain) []adminDomain {
 			out := []adminDomain{}
 			for _, d := range ds {
+				d.Status = d.Current()
 				out = append(out, adminDomain{d, kindOf(d)})
 			}
 			return out

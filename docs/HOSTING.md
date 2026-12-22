@@ -33,7 +33,7 @@ A Selfnet admin reviews every request. Check where yours stands:
 selfnet status mysite.lige
 ```
 
-You'll see `pending`, then `active` (approved) or `rejected` (with a reason).
+You'll see `pending`, then `active` (approved) or `rejected` (with a reason). A name that wasn't renewed for a year is `expired`: claim it again to get it back.
 
 ## 3. Publish your folder
 
