@@ -3,8 +3,6 @@
 package main
 
 import (
-	"os"
-
 	"golang.org/x/sys/windows/svc"
 
 	"selfnet/internal/install"
@@ -42,8 +40,10 @@ func (h handler) Execute(_ []string, req <-chan svc.ChangeRequest, st chan<- svc
 		case svc.Interrogate:
 			st <- c.CurrentStatus
 		case svc.Stop, svc.Shutdown:
+			// Returning reports "stopped". Exiting here would look like a
+			// crash, which Windows answers by starting the service again.
 			st <- svc.Status{State: svc.StopPending}
-			os.Exit(0)
+			return false, 0
 		}
 	}
 	return false, 0

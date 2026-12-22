@@ -219,10 +219,43 @@ func Uninstall(out io.Writer) error {
 	_ = os.Remove(shortcutPath())
 	fmt.Fprintln(out, "[OK] 'selfnet' command and Start menu entry removed")
 	time.Sleep(time.Second)
-	// A running exe can't delete itself; remove the folder just after we exit.
-	_ = exec.Command("cmd", "/c", "ping -n 3 127.0.0.1 >nul & rmdir /s /q \""+installDir()+"\"").Start()
+	if err := removeProgram(installDir()); err != nil {
+		fmt.Fprintln(out, "[WARN] Delete this folder yourself:", installDir())
+	}
 	_ = os.RemoveAll(filepath.Dir(statePath()))
 	return nil
+}
+
+// removeProgram deletes the program folder. Windows won't delete a running
+// program, and this one may stay open until someone presses Enter, but it
+// can be moved: into a folder that is deleted in the background, for up to
+// ten minutes. Installing Selfnet again meanwhile is safe.
+func removeProgram(dir string) error {
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	trash, err := os.MkdirTemp(filepath.Dir(dir), "Selfnet-removed-")
+	if err != nil {
+		return err
+	}
+	var stuck error
+	for _, f := range files {
+		if err := os.Rename(filepath.Join(dir, f.Name()), filepath.Join(trash, f.Name())); err != nil {
+			stuck = err
+		}
+	}
+	c := exec.Command("cmd")
+	c.Dir = os.Getenv("SystemRoot") // a folder can't be deleted while a program runs in it
+	c.SysProcAttr = &syscall.SysProcAttr{
+		// cmd has its own quoting rules, so this is the raw command line; /s
+		// takes off just the outer quotes. Without /s, rmdir only deletes
+		// an empty folder.
+		CmdLine: `cmd /d /s /c "for /l %i in (1,1,600) do @(rmdir "` + dir + `" 2>nul & rmdir /s /q "` + trash + `" 2>nul & if not exist "` + trash + `" exit & ping -n 2 127.0.0.1 >nul)"`,
+		// A console of its own: closing ours doesn't stop it.
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
+	return errors.Join(stuck, c.Start())
 }
 
 func stopService() error {
