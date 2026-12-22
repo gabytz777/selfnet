@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -39,6 +40,21 @@ func EndingsFile() string { return filepath.Join(installDir(), "endings.json") }
 
 type winState struct {
 	CertSerial string `json:"cert_serial"`
+	// OldSerials are roots trusted by earlier installs, from before the
+	// network changed its root, that still have to be removed.
+	OldSerials []string `json:"old_serials,omitempty"`
+}
+
+func loadState() (st winState) {
+	if b, err := os.ReadFile(statePath()); err == nil {
+		_ = json.Unmarshal(b, &st)
+	}
+	return st
+}
+
+func saveState(st winState) error {
+	b, _ := json.Marshal(st)
+	return os.WriteFile(statePath(), b, 0o600)
 }
 
 // Install copies the exe to Program Files, registers it as an auto-start
@@ -57,11 +73,16 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 	// step fails, uninstall still removes what was done (the certificate
 	// serial is known up front).
 	serial, _ := certSerial(rootPEM)
+	st := loadState()
+	if st.CertSerial != "" && st.CertSerial != serial {
+		st.OldSerials = append(st.OldSerials, st.CertSerial)
+	}
+	st.CertSerial = serial
+	st.OldSerials = slices.DeleteFunc(st.OldSerials, func(s string) bool { return s == serial })
 	if err := os.MkdirAll(filepath.Dir(statePath()), 0o755); err != nil {
 		return err
 	}
-	b, _ := json.Marshal(winState{CertSerial: serial})
-	if err := os.WriteFile(statePath(), b, 0o600); err != nil {
+	if err := saveState(st); err != nil {
 		return err
 	}
 	dir := installDir()
@@ -147,6 +168,13 @@ func Install(rootPEM []byte, namespaces []string, out io.Writer) error {
 		return fmt.Errorf("trust root: %w", err)
 	}
 	fmt.Fprintln(out, "[OK] Certificate trusted by Windows and your browsers")
+	for _, old := range st.OldSerials {
+		_ = run("certutil", "-delstore", "Root", old)
+	}
+	st.OldSerials = nil
+	if err := saveState(st); err != nil {
+		return err
+	}
 
 	// Settings → Apps entry.
 	if k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, uninstallKey, registry.ALL_ACCESS); err == nil {
@@ -167,10 +195,7 @@ func Uninstall(out io.Writer) error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return errors.New("run as Administrator")
 	}
-	var st winState
-	if b, err := os.ReadFile(statePath()); err == nil {
-		_ = json.Unmarshal(b, &st)
-	}
+	st := loadState()
 	_ = stopService()
 	if m, err := mgr.Connect(); err == nil {
 		if s, err := m.OpenService(ServiceName); err == nil {
@@ -184,7 +209,9 @@ func Uninstall(out io.Writer) error {
 	fmt.Fprintln(out, "[OK] Resolver service removed")
 	fmt.Fprintln(out, "[OK] DNS settings restored")
 	if st.CertSerial != "" {
-		_ = run("certutil", "-delstore", "Root", st.CertSerial)
+		for _, s := range append(st.OldSerials, st.CertSerial) {
+			_ = run("certutil", "-delstore", "Root", s)
+		}
 		fmt.Fprintln(out, "[OK] Certificate removed")
 	}
 	_ = registry.DeleteKey(registry.LOCAL_MACHINE, uninstallKey)
@@ -396,8 +423,7 @@ func Health() []Check {
 	rule := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
 		fmt.Sprintf(`if (@(Get-DnsClientNrptRule | Where-Object Comment -eq '%s').Count -eq 0) { exit 1 }`, nrptComment)).Run() == nil
 	cert := false
-	var st winState
-	if b, err := os.ReadFile(statePath()); err == nil && json.Unmarshal(b, &st) == nil && st.CertSerial != "" {
+	if st := loadState(); st.CertSerial != "" {
 		cert = exec.Command("certutil", "-store", "Root", st.CertSerial).Run() == nil
 	}
 	return []Check{

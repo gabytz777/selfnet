@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"selfnet/internal/trust"
 )
 
 func TestDropInRefusesHostileEndings(t *testing.T) {
@@ -110,6 +112,24 @@ func TestSystemdVersion(t *testing.T) {
 	} {
 		if got := systemdVersion(out); got != want {
 			t.Errorf("%q: got %d, want %d", out, got, want)
+		}
+	}
+}
+
+// "Certificate trusted" is only true once the root is in the bundle that
+// programs read; writing it to a folder nothing reads isn't enough.
+func TestSystemTrustsReadsTheBundle(t *testing.T) {
+	old := caBundles
+	t.Cleanup(func() { caBundles = old })
+	bundle := filepath.Join(t.TempDir(), "bundle.crt")
+	caBundles = []string{filepath.Join(t.TempDir(), "missing"), bundle}
+	other := "# some other CA\n-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+	for body, want := range map[string]bool{other: false, other + string(trust.RootPEM): true} {
+		if err := os.WriteFile(bundle, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := systemTrusts(trust.RootPEM); got != want {
+			t.Errorf("got %v, want %v for a bundle of %d bytes", got, want, len(body))
 		}
 	}
 }

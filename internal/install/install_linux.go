@@ -4,7 +4,9 @@
 package install
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -53,6 +55,12 @@ var (
 func systemdVersion(s string) (v int) {
 	fmt.Sscanf(s, "systemd %d", &v)
 	return v
+}
+
+// The bundles that curl, Go and most programs read, by distribution.
+var caBundles = []string{
+	"/etc/ssl/certs/ca-certificates.crt",                // Debian, Ubuntu, Arch
+	"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", // Fedora, RHEL
 }
 
 var commandLinks = []string{"/usr/local/bin/selfnet", "/usr/local/bin/selfnet-host"}
@@ -210,15 +218,10 @@ WantedBy=timers.target
 	fmt.Fprintln(out, "[OK] DNS routing for ."+strings.Join(routed(), " .")+" (every other site is untouched)")
 
 	// System store (curl, most CLI tools).
-	if _, err := exec.LookPath("update-ca-trust"); err == nil {
-		// p11-kit (Arch): NSS uses the same store, so Chromium and Firefox
-		// trust it too.
-		if writeFile(archCAPath, string(rootPEM), 0o644) == nil && run("update-ca-trust") == nil {
-			fmt.Fprintln(out, "[OK] Certificate trusted by the system and browsers")
-		}
-	} else if err := os.WriteFile(sysCAPath, rootPEM, 0o644); err == nil {
-		_ = run("update-ca-certificates")
-		fmt.Fprintln(out, "[OK] Certificate trusted by the system")
+	if by, err := trustSystem(rootPEM); err != nil {
+		fmt.Fprintln(out, "[WARN] The system doesn't trust Selfnet sites:", err)
+	} else {
+		fmt.Fprintln(out, "[OK] Certificate trusted by", by)
 	}
 
 	// Browser stores of the user who ran sudo.
@@ -233,6 +236,7 @@ WantedBy=timers.target
 				defer os.Remove(certFile)
 				var added []string
 				for _, db := range nssDBs(u.HomeDir) {
+					removeNSS(u, db) // also a root from before the network changed it
 					if err := asUser(u, "certutil", "-d", db, "-A", "-t", "C,,", "-n", nick, "-i", certFile); err == nil {
 						added = append(added, db)
 						fmt.Fprintln(out, "[OK] Certificate trusted by", browserName(db))
@@ -243,6 +247,56 @@ WantedBy=timers.target
 		}
 	}
 	return saveState(st)
+}
+
+// trustSystem adds the root to the system's certificates and says what
+// trusts it now.
+func trustSystem(rootPEM []byte) (by string, err error) {
+	path, update, by := sysCAPath, "update-ca-certificates", "the system"
+	if _, err := exec.LookPath("update-ca-trust"); err == nil {
+		// p11-kit: NSS uses the same store, so Chromium and Firefox trust
+		// it too.
+		path, update, by = archCAPath, "update-ca-trust", "the system and browsers"
+		if _, err := os.Stat(filepath.Dir(fedoraCAPath)); err == nil {
+			path = fedoraCAPath
+		}
+	}
+	if err := writeFile(path, string(rootPEM), 0o644); err != nil {
+		return "", err
+	}
+	if err := run(update); err != nil {
+		return "", err
+	}
+	if !systemTrusts(rootPEM) {
+		return "", fmt.Errorf("%s didn't pick up %s", update, path)
+	}
+	return by, nil
+}
+
+// systemTrusts reports whether the system's certificate bundle has the root.
+func systemTrusts(rootPEM []byte) bool {
+	root, _ := pem.Decode(rootPEM)
+	for _, f := range caBundles {
+		b, _ := os.ReadFile(f)
+		for root != nil {
+			var c *pem.Block
+			if c, b = pem.Decode(b); c == nil {
+				break
+			}
+			if bytes.Equal(c.Bytes, root.Bytes) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// removeNSS takes every Selfnet root out of a browser store. After the
+// network changes its root there can be several under the same name, and
+// certutil removes one at a time.
+func removeNSS(u *user.User, db string) {
+	for i := 0; i < 20 && asUser(u, "certutil", "-d", db, "-D", "-n", nick) == nil; i++ {
+	}
 }
 
 // tempCert writes the root to a file the browser user can read.
@@ -292,17 +346,23 @@ func Uninstall(out io.Writer) error {
 	if os.Remove(sysCAPath) == nil {
 		_ = run("update-ca-certificates", "--fresh")
 	}
-	if os.Remove(archCAPath) == nil {
-		_ = run("update-ca-trust")
+	for _, p := range []string{archCAPath, fedoraCAPath} {
+		if os.Remove(p) == nil {
+			_ = run("update-ca-trust")
+		}
 	}
 	for name, dbs := range st.stores() {
 		if u, err := user.Lookup(name); err == nil {
 			for _, db := range dbs {
-				_ = asUser(u, "certutil", "-d", db, "-D", "-n", nick)
+				removeNSS(u, db)
 			}
 		}
 	}
-	fmt.Fprintln(out, "[OK] Certificate removed from the system and browsers")
+	if systemTrusts(trust.RootPEM) {
+		fmt.Fprintln(out, "[WARN] The system still trusts the Selfnet certificate; update its certificates by hand")
+	} else {
+		fmt.Fprintln(out, "[OK] Certificate removed from the system and browsers")
+	}
 	_ = os.Remove(filepath.Dir(statePath))
 	return nil
 }
@@ -508,7 +568,7 @@ func Health() []Check {
 		{"Resolver service", active("selfnet-resolver")},
 		{"New-endings sync", active("selfnet-dns-sync.timer")},
 		{"DNS routing", routesOK()},
-		{"Certificate trusted", exists(sysCAPath) || exists(archCAPath)},
+		{"Certificate trusted", systemTrusts(trust.RootPEM)},
 		{"Resolver answering", panelUp()},
 	}
 }
