@@ -79,6 +79,26 @@ curl https://registry.selfnet/v1/domains
 
 Then host a test site by following [HOSTING.md](HOSTING.md), and approve it as in [REGISTRY-ADMIN.md](REGISTRY-ADMIN.md).
 
+## 5. Search (optional)
+
+`selfnet-search` runs **search.selfnet**. It reads the site list from the registry, so it finds every active site without following links, then crawls each one like any visitor would and keeps the index in `~/selfnet/search/index.gob`. Run it on any machine with the resolver installed, then claim the name and publish it as an app:
+
+```bash
+selfnet claim search.selfnet -dynamic -purpose "Search engine for Selfnet sites"
+selfnet-search serve                                   # crawls now and every 6 hours; page on 127.0.0.1:9460
+selfnet serve search.selfnet http://127.0.0.1:9460
+```
+
+`selfnet-search crawl` does one pass and exits; `selfnet-search query WORDS` searches the saved index from a terminal. There is also a JSON API: `https://search.selfnet/api/search?q=WORDS&n=20`.
+
+What it crawls, and how gently:
+
+- Active sites only, starting from `https://NAME/` and staying on that host. Links with query strings and links to files (images, archives and the like) are skipped.
+- At most `-pages` pages per site (200, counting the ones it may not index), one request at a time per site with `-delay` between them (1s), and four sites at once. App (dynamic) sites get only their home page, plus the description from the registry.
+- It obeys `robots.txt` (the `selfnet-search` group, or `*`), `<meta name="robots" content="noindex|nofollow">` and `X-Robots-Tag: noindex`. Site owners who don't want to be listed add `User-agent: selfnet-search` / `Disallow: /`.
+- A site that can't be reached keeps its pages from the last crawl. If only some of its pages can't be reached, those stay for up to a week. Deleted pages, and sites removed from the registry, are dropped.
+- If the registry can't be reached, it tries again after 5 minutes.
+
 ## Operational notes
 
 - **Updating a running binary:** upload it under a new name and `mv` it into place; Linux refuses to overwrite a running program ("text file busy").

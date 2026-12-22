@@ -90,6 +90,7 @@ selfnet serve app.lige http://127.0.0.1:3000
 | `cmd/selfnet-root` | Root DNS server (DNS-over-TLS, one zone file per ending, live reload) |
 | `cmd/selfnet-registry` | Registry API, public page and admin commands |
 | `cmd/selfnet-ca` | Root and issuing CA tool |
+| `cmd/selfnet-search`, `internal/search` | search.selfnet: crawls every registered site and serves the search page |
 | `cmd/selfnet-agent`, `cmd/selfnet-site` | Low-level agent and a test HTTPS site |
 | `internal/trust` | What every client ships with: root certificate, relay address, built-in endings, the real-internet ending list |
 | `docs/` | Hosting, operating and admin guides |

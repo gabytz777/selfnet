@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if .Query}}{{.Query}} · {{end}}Selfnet Search</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="{{if .Query}}results{{else}}home{{end}}">
+<main>
+  <form action="/" method="get" role="search">
+    <a class="logo" href="/">Selfnet <span>Search</span></a>
+    <div class="box">
+      <input type="search" name="q" value="{{.Query}}" placeholder="Search Selfnet sites" aria-label="Search" autofocus>
+      <button type="submit">Search</button>
+    </div>
+  </form>
+  {{if .Query}}
+    {{if .Results}}
+    <ol class="hits">
+      {{range .Results}}
+      <li>
+        <a class="url" href="{{.URL}}">{{.URL}}</a>
+        <a class="title" href="{{.URL}}">{{.Title}}</a>
+        {{if .Snippet}}<p>{{.Snippet}}</p>{{end}}
+      </li>
+      {{end}}
+    </ol>
+    {{else}}
+    <p class="none">Nothing on Selfnet matches <b>{{.Query}}</b>.</p>
+    {{end}}
+  {{end}}
+  <footer>{{.Pages}} pages from {{.Sites}} sites{{if not .Updated.IsZero}} · updated {{.Updated.Format "2 Jan 15:04"}}{{end}} · <a href="https://registry.selfnet">all sites</a></footer>
+</main>
+</body>
+</html>

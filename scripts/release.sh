@@ -22,7 +22,7 @@ b linux   amd64 selfnet-host selfnet-host-linux-amd64
 b linux   arm64 selfnet-host selfnet-host-linux-arm64
 b darwin  arm64 selfnet-host selfnet-host-macos-arm64
 echo "• operator tools (linux)"
-for c in selfnet-relay selfnet-root selfnet-registry selfnet-ca; do
+for c in selfnet-relay selfnet-root selfnet-registry selfnet-ca selfnet-search; do
   b linux amd64 $c $c-linux-amd64
   b linux arm64 $c $c-linux-arm64
 done
